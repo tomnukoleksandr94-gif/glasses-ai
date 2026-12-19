@@ -5,6 +5,8 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
+const { execFile } = require('child_process');
 const Video = require('./video/manager');
 
 const PORT = +process.env.PORT || 8787;
@@ -24,6 +26,12 @@ const ORIGINS = (process.env.ALLOWED_ORIGINS || '*').split(',').map(s => s.trim(
 const STATIC_DIR = path.resolve(process.env.STATIC_DIR || path.join(__dirname, '..'));
 const MAX_BODY = 12 * 1024 * 1024;
 const RATE = +process.env.RATE_PER_MIN || 30;
+// Code Engine: restricted syntax-check sandbox. Off by default; it never runs project build scripts,
+// installs packages or arbitrary commands, and it never sees server secrets.
+const SANDBOX_EXEC = process.env.ENABLE_SANDBOX_EXEC === '1';
+const SANDBOX_TIMEOUT = Math.min(20000, Math.max(1500, +process.env.SANDBOX_TIMEOUT_MS || 8000));
+const SANDBOX_MAX_FILES = 40;
+const SANDBOX_MAX_FILE = 300 * 1024;
 
 const SYS_CHAT = 'You are GLASSES, a concise, helpful assistant. Reply in the user\'s language (default Ukrainian). Never use emojis.';
 const vm = require('vm');
@@ -181,6 +189,54 @@ function lint(out) {
   }
   return p;
 }
+/* ═══════════ Code Engine helpers ═══════════ */
+const ROLE_MODEL = role => ({ fast: FAST_MODEL, smart: SMART_MODEL, code: CODE_MODEL }[role] || CHAT_MODEL);
+
+function runAllowed(cmd, args, cwd) {
+  return new Promise(resolve => {
+    const started = Date.now();
+    execFile(cmd, args, {
+      cwd, timeout: SANDBOX_TIMEOUT, maxBuffer: 256 * 1024, windowsHide: true,
+      env: { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', NODE_ENV: 'production', HOME: cwd }
+    }, (err, stdout, stderr) => {
+      const out = (String(stdout || '') + String(stderr || '')).replace(new RegExp(cwd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), '<sandbox>').trim();
+      resolve({ ok: !err, code: err && typeof err.code === 'number' ? err.code : err ? 1 : 0, output: out.slice(0, 3000), ms: Date.now() - started });
+    });
+  });
+}
+
+/** Static syntax checks inside a throwaway temp directory. Files arrive from the client, nothing is executed except the compiler. */
+async function sandboxCheck(body) {
+  const files = (Array.isArray(body.files) ? body.files : []).slice(0, SANDBOX_MAX_FILES)
+    .filter(f => f && typeof f.name === 'string' && typeof f.content === 'string');
+  if (!files.length) throw Object.assign(new Error('No files to check'), { code: 400 });
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'glasses-check-'));
+  const results = [];
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const ext = path.extname(f.name).toLowerCase();
+      if (f.content.length > SANDBOX_MAX_FILE) { results.push({ file: f.name, ok: false, skipped: true, tool: 'size', output: 'File exceeds the 300 KB sandbox limit.' }); continue; }
+      const safe = 'f' + i + (/^\.(m?js|cjs|py|json)$/.test(ext) ? ext : '.txt');
+      await fs.promises.writeFile(path.join(dir, safe), f.content);
+      if (ext === '.js' || ext === '.mjs' || ext === '.cjs') {
+        const r = await runAllowed(process.execPath, ['--check', safe], dir);
+        const esm = /Cannot use import statement outside a module|Unexpected token 'export'|import statement outside a module/.test(r.output);
+        results.push({ file: f.name, ok: r.ok || esm, tool: 'node --check', output: esm ? 'Parsed as an ES module (import/export accepted).' : r.output });
+      } else if (ext === '.json') {
+        try { JSON.parse(f.content); results.push({ file: f.name, ok: true, tool: 'JSON.parse', output: '' }); }
+        catch (e) { results.push({ file: f.name, ok: false, tool: 'JSON.parse', output: e.message }); }
+      } else if (ext === '.py') {
+        const r = await runAllowed('python3', ['-m', 'py_compile', safe], dir);
+        results.push({ file: f.name, ok: r.ok, tool: 'python3 -m py_compile', output: r.output });
+      }
+    }
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+  return { results, sandbox: 'process-level temp directory', timeoutMs: SANDBOX_TIMEOUT };
+}
+
 const routes = {
   async 'POST /api/chat'(b) {
     const j = await chatComplete([{ role: 'system', content: SYS_CHAT }, ...clean(b.messages)], b.mode);
@@ -207,6 +263,43 @@ const routes = {
     if (!out) return { message: txt, files: [] };
     if (out.plan) delete out.plan;
     return out;
+  },
+  async 'POST /api/agent'(b) {
+    const system = String(b.system || '').slice(0, 24000);
+    const body = (Array.isArray(b.messages) ? b.messages : []).slice(-8)
+      .map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '').slice(0, 48000) }))
+      .filter(m => m.content);
+    const messages = [...(system ? [{ role: 'system', content: system }] : []), ...body];
+    const role = ['fast', 'smart', 'code'].includes(b.role) ? b.role : 'code';
+    const models = [...new Set([ROLE_MODEL(role), SMART_MODEL, CHAT_MODEL].filter(Boolean))];
+    let last;
+    for (const model of models) {
+      try {
+        const payload = {
+          model, messages,
+          temperature: typeof b.temperature === 'number' ? Math.min(1.5, Math.max(0, b.temperature)) : 0.4,
+          max_tokens: Math.min(16000, Math.max(256, +b.max_tokens || 4000))
+        };
+        let j;
+        try {
+          if (b.json) payload.response_format = { type: 'json_object' };
+          j = await upstream('/chat/completions', payload, 150000);
+        } catch (e) {
+          if (!b.json) throw e;
+          // Some OpenAI-compatible providers reject response_format; retry the same model without it.
+          delete payload.response_format;
+          j = await upstream('/chat/completions', payload, 150000);
+        }
+        const text = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
+        if (!String(text).trim()) { last = Object.assign(new Error('The model returned an empty reply'), { code: 502 }); continue; }
+        return { text, model: j.model || model, role, usage: j.usage || null };
+      } catch (e) { last = e; }
+    }
+    throw last;
+  },
+  async 'POST /api/exec'(b) {
+    if (!SANDBOX_EXEC) throw Object.assign(new Error('The restricted check sandbox is disabled on this server. Set ENABLE_SANDBOX_EXEC=1 to allow syntax checks (node --check, python -m py_compile, JSON.parse). Build and install commands are never executed.'), { code: 501 });
+    return sandboxCheck(b);
   },
   async 'POST /api/vision'(b) {
     const imgs = (Array.isArray(b.images) ? b.images : []).slice(0, 4).filter(i => i && typeof i.data === 'string');
@@ -238,7 +331,7 @@ http.createServer(async (req, res) => {
   cors(req, res);
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   const url = new URL(req.url, 'http://x');
-  if (url.pathname === '/api/health') return send(res, 200, { ok: true, chat: !!KEY, stream: !!KEY, vision: !!KEY, image: ENABLE_IMAGE && (IMAGE_PROVIDER === 'pollinations' || !!KEY), video: Video.configured(), videoProvider: Video.configured() ? 'magichour' : null, models: { chat: SMART_MODEL, fast: FAST_MODEL, code: CODE_MODEL, vision: VISION_MODEL }, version: '2.1.0' });
+  if (url.pathname === '/api/health') return send(res, 200, { ok: true, chat: !!KEY, stream: !!KEY, vision: !!KEY, agent: !!KEY, exec: SANDBOX_EXEC, image: ENABLE_IMAGE && (IMAGE_PROVIDER === 'pollinations' || !!KEY), video: Video.configured(), videoProvider: Video.configured() ? 'magichour' : null, models: { chat: SMART_MODEL, fast: FAST_MODEL, code: CODE_MODEL, vision: VISION_MODEL }, version: '2.2.0' });
   if (url.pathname.startsWith('/api/video/')) {
     if (limited(req.socket.remoteAddress || 'x')) return send(res, 429, { error: 'Too many requests, try again in a minute.' });
     try {

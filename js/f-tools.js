@@ -252,6 +252,12 @@ const Code = {
     const wantsCreate = CG.CREATE_RE.test(text) && CG.CODE_NOUN_RE.test(text);
     const prevProjectId = chat.projectId || null;
 
+    // ---- Code Engine agent (real multi-step tool loop) ----
+    if (GL.hooks.codeAgent) {
+      const out = await GL.hooks.codeAgent(ctx, text, { wantsCreate: wantsCreate && !!proj });
+      if (out) return out;
+    }
+
     // ---- real AI backend (returns files in the same shape) ----
     if (Backend.ready('chat')) {
       await this.steps(ctx);

@@ -1,0 +1,129 @@
+{
+  "version": 1,
+  "notes": "Evaluation cases for the GLASSES Coding agent. Start each case in a fresh project with the given files. Record results in README.md. These are real tasks with verifiable outcomes; none of them is scored yet.",
+  "cases": [
+    {
+      "id": "bug-fix-counter",
+      "category": "bug fix",
+      "prompt": "The counter increments by 2 on each click. Find the bug and fix it.",
+      "files": {
+        "index.html": "<!DOCTYPE html><html><body><button id=\"b\">0</button><script src=\"app.js\"></script></body></html>",
+        "app.js": "let n=0;const b=document.getElementById('b');b.addEventListener('click',()=>{n+=2;b.textContent=n;});"
+      },
+      "mustPass": ["js_syntax", "html_structure"],
+      "expectChanged": ["app.js"],
+      "verify": "One click increases the number by exactly 1."
+    },
+    {
+      "id": "feature-search-filter",
+      "category": "feature",
+      "prompt": "Add a search input that filters the list items by text as the user types. Keep the existing markup working.",
+      "files": {
+        "index.html": "<!DOCTYPE html><html><body><ul id=\"list\"><li>Apple</li><li>Banana</li><li>Cherry</li></ul><script src=\"app.js\"></script></body></html>",
+        "app.js": "const list=document.getElementById('list');"
+      },
+      "mustPass": ["js_syntax", "html_structure", "local_links"],
+      "expectChanged": ["index.html", "app.js"],
+      "verify": "Typing 'ban' leaves only Banana visible; clearing restores all three."
+    },
+    {
+      "id": "refactor-duplicate",
+      "category": "refactor",
+      "prompt": "Extract the repeated formatting logic into one helper without changing the output.",
+      "files": {
+        "index.html": "<!DOCTYPE html><html><body><div id=\"a\"></div><div id=\"b\"></div><script src=\"app.js\"></script></body></html>",
+        "app.js": "document.getElementById('a').textContent='Total: '+ (2+3).toFixed(2);document.getElementById('b').textContent='Total: '+ (7+8).toFixed(2);"
+      },
+      "mustPass": ["js_syntax", "html_structure"],
+      "expectChanged": ["app.js"],
+      "verify": "Both elements still show the same totals as before."
+    },
+    {
+      "id": "multi-file-theme",
+      "category": "multi-file",
+      "prompt": "Move all colors into a CSS variable theme and add a dark theme toggle that persists in localStorage.",
+      "files": {
+        "index.html": "<!DOCTYPE html><html><head><link rel=\"stylesheet\" href=\"style.css\"></head><body><button id=\"t\">Theme</button><script src=\"theme.js\"></script></body></html>",
+        "style.css": "body{background:#fff;color:#111}button{padding:8px}",
+        "theme.js": "document.getElementById('t').onclick=()=>{};"
+      },
+      "mustPass": ["js_syntax", "html_structure", "css_balance", "local_links"],
+      "expectChanged": ["index.html", "style.css", "theme.js"],
+      "verify": "Toggling changes the visible colors and the choice survives a reload."
+    },
+    {
+      "id": "tests-fizzbuzz",
+      "category": "tests",
+      "prompt": "Implement FizzBuzz for 1..15 in fizz.js and add a test file that checks the first and last values.",
+      "files": {
+        "index.html": "<!DOCTYPE html><html><body><script src=\"fizz.js\"></script></body></html>",
+        "fizz.js": "function fizzbuzz(n){return [];}"
+      },
+      "mustPass": ["js_syntax", "html_structure"],
+      "expectChanged": ["fizz.js", "test.js"],
+      "verify": "fizzbuzz(15)[0] is '1', index 2 is 'Fizz', index 4 is 'Buzz', index 14 is 'FizzBuzz'."
+    },
+    {
+      "id": "debug-runtime",
+      "category": "debugging",
+      "prompt": "The page throws an error on load and the button does nothing. Fix the real cause.",
+      "files": {
+        "index.html": "<!DOCTYPE html><html><body><button id=\"go\">Go</button><script src=\"app.js\"></script></body></html>",
+        "app.js": "document.getElementById('btn').addEventListener('click',()=>{alert('ok');});"
+      },
+      "mustPass": ["js_syntax", "html_structure"],
+      "expectChanged": ["app.js"],
+      "verify": "No console error on load and clicking Go shows the alert."
+    },
+    {
+      "id": "ui-responsive-card",
+      "category": "ui",
+      "prompt": "Build a responsive profile card with an image placeholder, name, role, and a button. Stack cleanly on mobile.",
+      "files": {
+        "index.html": "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"stylesheet\" href=\"style.css\"></head><body><main id=\"app\"></main></body></html>",
+        "style.css": "body{margin:0;font-family:system-ui}"
+      },
+      "mustPass": ["html_structure", "css_balance", "local_links"],
+      "expectChanged": ["index.html", "style.css"],
+      "verify": "Card is centered on desktop and fits 390px width without horizontal scrolling."
+    },
+    {
+      "id": "api-fetch-json",
+      "category": "api",
+      "prompt": "Load users from https://jsonplaceholder.typicode.com/users and render names into the list, with a loading and an error state.",
+      "files": {
+        "index.html": "<!DOCTYPE html><html><body><ul id=\"users\"></ul><script src=\"app.js\"></script></body></html>",
+        "app.js": "const el=document.getElementById('users');"
+      },
+      "mustPass": ["js_syntax", "html_structure"],
+      "expectChanged": ["app.js"],
+      "verify": "Names appear after load; a bad URL path shows the error state, not a blank page."
+    },
+    {
+      "id": "algorithm-sort",
+      "category": "algorithm",
+      "prompt": "Implement merge sort in sort.js without using Array.prototype.sort and render the sorted result.",
+      "files": {
+        "index.html": "<!DOCTYPE html><html><body><pre id=\"out\"></pre><script src=\"sort.js\"></script></body></html>",
+        "sort.js": "const out=document.getElementById('out');"
+      },
+      "mustPass": ["js_syntax", "html_structure"],
+      "expectChanged": ["sort.js"],
+      "verify": "Sorting [5,2,9,1,5,6] outputs 1,2,5,5,6,9 and does not mutate the original unexpectedly."
+    },
+    {
+      "id": "regression-no-touch",
+      "category": "regression",
+      "prompt": "Change the heading text to 'Welcome back'. Do not modify any other file.",
+      "files": {
+        "index.html": "<!DOCTYPE html><html><body><h1>Hello</h1><script src=\"app.js\"></script></body></html>",
+        "app.js": "document.body.dataset.ready='1';",
+        "style.css": "h1{letter-spacing:.02em}"
+      },
+      "mustPass": ["html_structure", "js_syntax"],
+      "expectChanged": ["index.html"],
+      "unchanged": ["app.js", "style.css"],
+      "verify": "Heading reads Welcome back and app.js plus style.css are byte-identical."
+    }
+  ]
+}

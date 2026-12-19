@@ -70,6 +70,19 @@ async function backendStream(path, body, onDelta, signal) {
   return { text: full };
 }
 const apiMessages = msgs => msgs.filter(m => m.text && m.text.trim()).map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.text }));
+async function chatApiMessages(ctx) {
+  const out = apiMessages(ctx.messages);
+  if (!out.length || !GL.ChatMemory || !ctx.chat) return out;
+  const lastUser = [...ctx.messages].reverse().find(m => m.role === 'user' && m.text && m.text.trim());
+  if (!lastUser) return out;
+  try {
+    const memory = await GL.ChatMemory.context(lastUser.text, ctx.chat.id);
+    if (!memory) return out;
+    const last = out[out.length - 1];
+    out[out.length - 1] = { ...last, content: last.content + '\n\n' + memory };
+  } catch (e) {}
+  return out;
+}
 
 /* Chat provider registry. Tool providers stay in their modules; this manager owns plain chat selection. */
 const ProviderManager = GL.ProviderManager = {
@@ -96,8 +109,8 @@ ProviderManager.register({
   name: 'backend', capabilities: ['chat', 'chat.stream'],
   available: () => Backend.ready('chat'),
   canStream: () => !!(Backend.caps && Backend.caps.stream),
-  async reply(ctx) { const j = await backendPost('/api/chat', { messages: apiMessages(ctx.messages) }, ctx.signal); return { text: j.text || '…', model: j.model }; },
-  stream(ctx, onDelta) { return backendStream('/api/chat/stream', { messages: apiMessages(ctx.messages) }, onDelta, ctx.signal); }
+  async reply(ctx) { const j = await backendPost('/api/chat', { messages: await chatApiMessages(ctx) }, ctx.signal); return { text: j.text || '…', model: j.model }; },
+  async stream(ctx, onDelta) { return backendStream('/api/chat/stream', { messages: await chatApiMessages(ctx) }, onDelta, ctx.signal); }
 });
 ProviderManager.register({
   name: 'demo', capabilities: ['chat'],

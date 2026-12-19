@@ -241,7 +241,7 @@ const Settings = (() => {
     theme: 'system', glass: !lowEnd, smooth: true,
     reduceMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     density: 'comfortable', enterToSend: true, timestamps: false, autoScroll: true, codeFormat: true,
-    voiceInput: true, readAloud: true, voiceSpeed: 1, voiceLang: 'auto', sidebarOpen: true
+    voiceInput: true, readAloud: true, voiceSpeed: 1, voiceLang: 'auto', sidebarOpen: true, memoryEnabled: true
   };
   let data = Object.assign({}, defaults, Storage.get('settings', {}));
   function applyOne(k) {
@@ -1177,6 +1177,7 @@ const Chat = {
     Thread.append(msg);
     Thread.scrollToBottom(true);
     Sidebar.render(); Store.saveSoon();
+    if (GL.hooks.afterUserMessage) { try { GL.hooks.afterUserMessage(chat, msg); } catch (e) {} }
     this.generate(chat);
   },
   async generate(chat, opts = {}) {
@@ -1225,6 +1226,7 @@ const Chat = {
         if (res && typeof res.text === 'string' && res.text !== ai.text) { ai.text = res.text; view.setText(ai.text); }
       }
       view.setState('done'); view.refreshX();
+      if (GL.hooks.afterAiMessage) { try { GL.hooks.afterAiMessage(chat, ai); } catch (e) {} }
     } catch (err) {
       view.el.removeAttribute('data-xbusy');
       if (err && err.name === 'AbortError') view.setState(ai.text || ai.x ? 'done' : 'stopped');
@@ -1286,6 +1288,7 @@ const Chat = {
     if (!text && !(m.attachments && m.attachments.length)) { Toast.show('Message cannot be empty'); return false; }
     m.text = text;
     chat.messages.length = idx + 1;
+    if (GL.hooks.afterUserMessage) { try { GL.hooks.afterUserMessage(chat, m); } catch (e) {} }
     if (idx === 0 && chat.autoTitle) chat.title = Chats.title(text, m.attachments || []);
     chat.updated = Date.now();
     Thread.show(chat); Sidebar.render(); Store.saveSoon();
@@ -1312,11 +1315,12 @@ const Chat = {
   },
   confirmDelete(id) {
     const c = Chats.get(id); if (!c) return;
-    Modal.confirm('Delete chat?', '“' + c.title + '” will be permanently deleted from this device.', 'Delete', () => this.remove(id));
+    Modal.confirm('Delete chat?', '“' + c.title + '” and its saved memory will be permanently deleted from this device.', 'Delete', () => this.remove(id));
   },
   remove(id) {
     Sidebar.animateOut(id, () => {
       State.chats = State.chats.filter(c => c.id !== id);
+      if (GL.ChatMemory) GL.ChatMemory.forgetChat(id);
       if (id === State.activeId) { State.activeId = null; this.newChat({ focus: false }); }
       else { Sidebar.render(); Store.saveSoon(); }
       Toast.show('Chat deleted');
@@ -1592,9 +1596,13 @@ const SETTINGS_SCHEMA = [
     { type: 'range', key: 'voiceSpeed', label: 'Voice Speed', min: 0.6, max: 1.6, step: 0.1 },
     { type: 'seg', key: 'voiceLang', label: 'Voice Input Language', options: [['auto', 'Auto'], ['uk-UA', 'Українська'], ['en-US', 'English']] },
     { type: 'action', label: 'Preview Voice', desc: 'Play a short sample with the current speed.', button: 'Play', action: 'preview' } ] },
+  { id: 'memory', title: 'Memory', rows: [
+    { type: 'switch', key: 'memoryEnabled', label: 'Chat Memory', desc: 'Keep local notes from your chats and use relevant ones in new replies. Stored only on this device.' },
+    { type: 'action', label: 'Memory Database', desc: 'Review or forget individual memories saved from earlier chats.', button: 'Open', action: 'viewMemory' },
+    { type: 'action', label: 'Clear Memory', desc: 'Delete all saved memory from this device. Chats themselves stay.', button: 'Clear', action: 'clearMemory' } ] },
   { id: 'privacy', title: 'Privacy', rows: [
-    { type: 'action', label: 'Clear Chat History', desc: 'Delete all chats stored on this device.', button: 'Clear', action: 'clearChats' },
-    { type: 'action', label: 'Clear Local Data', desc: 'Reset chats, settings and profile.', button: 'Reset', action: 'clearData' } ] },
+    { type: 'action', label: 'Clear Chat History', desc: 'Delete all chats and saved memory stored on this device.', button: 'Clear', action: 'clearChats' },
+    { type: 'action', label: 'Clear Local Data', desc: 'Reset chats, memory, settings and profile.', button: 'Reset', action: 'clearData' } ] },
   { id: 'about', title: 'About', rows: [
     { type: 'info', label: 'GLASSES', value: 'Version 2.0' },
     { type: 'action', label: 'About the Project', button: 'Open', action: 'about' } ] }
@@ -1607,14 +1615,29 @@ const SettingsUI = {
       Voice.speak('Привіт! Це GLASSES. Так звучить мій голос.');
     },
     clearChats() {
-      Modal.confirm('Clear chat history?', 'All chats will be permanently deleted from this device.', 'Clear', () => { Chat.clearAll(); Toast.show('Chat history cleared'); });
+      Modal.confirm('Clear chat history?', 'All chats and saved memory will be permanently deleted from this device.', 'Clear', () => {
+        Chat.clearAll();
+        if (GL.ChatMemory) GL.ChatMemory.clear();
+        Toast.show('Chat history and memory cleared');
+      });
     },
     clearData() {
-      Modal.confirm('Clear all local data?', 'Chats, settings and your profile will be reset to defaults. This cannot be undone.', 'Reset', () => {
+      Modal.confirm('Clear all local data?', 'Chats, memory, settings and your profile will be reset to defaults. This cannot be undone.', 'Reset', () => {
         Chat.stop(); Storage.clearAll();
+        if (GL.ChatMemory) GL.ChatMemory.clear();
         State.chats = []; State.activeId = null;
         State.profile = { name: 'Guest', email: 'guest@glasses.demo', avatar: null };
         Settings.reset(); Profile.render(); Chat.newChat({ focus: false }); Toast.show('Local data cleared');
+      });
+    },
+    viewMemory() {
+      if (GL.ChatMemory) GL.ChatMemory.open();
+      else Toast.show('Memory is unavailable in this browser');
+    },
+    clearMemory() {
+      Modal.confirm('Clear all memory?', 'Saved notes from your chats will be deleted from this device. Chats themselves stay.', 'Clear', async () => {
+        if (GL.ChatMemory) await GL.ChatMemory.clear();
+        Toast.show('Memory cleared');
       });
     },
     about() { About.open(); }

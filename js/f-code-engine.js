@@ -845,14 +845,24 @@ const Engine = {
     const content = statePrompt(run, run.step);
     const j = await agentPost({ system: SYSTEM(), messages: [{ role: 'user', content }], role: 'code', temperature: run.profile.temp, max_tokens: 6000, json: true }, run.signalRef || signal);
     run.model = run.model || j.model;
-    const parsed = parseJson(j.text);
-    if (!parsed || !parsed.action || typeof parsed.action.tool !== 'string') {
-      const retry = await agentPost({ system: SYSTEM(), messages: [{ role: 'user', content: content + '\n\nYour previous reply was not valid JSON. Return ONLY the JSON object now.' }], role: 'code', temperature: 0.1, max_tokens: 6000, json: true }, signal);
-      const second = parseJson(retry.text);
-      if (!second || !second.action) throw Object.assign(new Error('The model did not return a valid action'), { userMessage: 'The coding model returned an invalid action. Try again, or switch to a stronger coding model on the backend.' });
-      return { tool: second.action.tool, args: second.action.args || {}, thought: second.thought };
+    let action = normalizeAction(parseJson(j.text));
+    if (!action) {
+      const bad = clip(String(j.text || '').trim(), 900);
+      const correction = content + '\n\nYour previous reply was not a usable JSON action' + (bad ? '. It ended with:\n' + bad : '') +
+        '\n\nReturn exactly one JSON object now: {"thought":"short","action":{"tool":"<tool name>","args":{...}}}. ' +
+        'Keep this action small. If a file is large, create or edit only part of it in this step; do not return a file longer than about 12000 characters.';
+      const retry = await agentPost({ system: SYSTEM(), messages: [{ role: 'user', content: correction }], role: 'code', temperature: 0.1, max_tokens: 6000, json: true }, signal);
+      action = normalizeAction(parseJson(retry.text));
+      if (!action) {
+        const small = 'Choose exactly one next action for this task and return JSON only.\nTASK: ' + clip(run.task, 1200) +
+          '\nMODE: ' + run.mode + '\nFILES: ' + run.draft.list().slice(0, 40).join(', ') +
+          '\nReturn a small valid action. Valid tools: ' + TOOL_DEFS.map(t => t.name).join(', ') + '. If you cannot continue, use finish with an honest message.';
+        const last = await agentPost({ system: SYSTEM(), messages: [{ role: 'user', content: small }], role: 'code', temperature: 0.1, max_tokens: 2200, json: true }, signal);
+        action = normalizeAction(parseJson(last.text));
+      }
+      if (!action) throw Object.assign(new Error('The model did not return a valid action'), { userMessage: 'The model did not return a usable action after three attempts. This step was not applied. Review the current draft, try a shorter request, or switch the backend model.' });
     }
-    return { tool: parsed.action.tool, args: parsed.action.args || {}, thought: parsed.thought };
+    return action;
   },
 
   async runTool(run, paint, view, tool, args, signal) {
@@ -1088,12 +1098,73 @@ const Engine = {
   }
 };
 
+function firstJsonObject(text) {
+  const s = String(text || '');
+  for (let start = s.indexOf('{'); start >= 0; start = s.indexOf('{', start + 1)) {
+    let depth = 0, quote = false, escape = false;
+    for (let i = start; i < s.length; i++) {
+      const c = s[i];
+      if (quote) {
+        if (escape) escape = false;
+        else if (c === '\\') escape = true;
+        else if (c === '"') quote = false;
+        continue;
+      }
+      if (c === '"') { quote = true; continue; }
+      if (c === '{') depth++;
+      else if (c === '}') {
+        depth--;
+        if (depth === 0) return s.slice(start, i + 1);
+      }
+    }
+  }
+  return '';
+}
 function parseJson(text) {
-  const s = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, '').trim();
+  const s = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
   try { return JSON.parse(s); } catch (e) {}
+  const one = firstJsonObject(s);
+  if (one) { try { return JSON.parse(one); } catch (e) {} }
   const a = s.indexOf('{'), b = s.lastIndexOf('}');
   if (a >= 0 && b > a) { try { return JSON.parse(s.slice(a, b + 1)); } catch (e) {} }
   return null;
+}
+const TOOL_NAMES = new Set(TOOL_DEFS.map(t => t.name));
+const TOOL_ALIASES = {
+  createfile: 'create_file', createfiles: 'create_files', writefile: 'write_file', editfile: 'edit_file',
+  deletefile: 'delete_file', renamefile: 'rename_file', readfile: 'read_file', listfiles: 'list_files',
+  searchcode: 'search_code', inspectproject: 'inspect_project', runchecks: 'run_checks', runcommand: 'run_command'
+};
+function normalizeAction(parsed, depth = 0) {
+  if (!parsed || typeof parsed !== 'object' || depth > 3) return null;
+  if (parsed.response && typeof parsed.response === 'object') { const inner = normalizeAction(parsed.response, depth + 1); if (inner) return inner; }
+  if (parsed.result && typeof parsed.result === 'object') { const inner = normalizeAction(parsed.result, depth + 1); if (inner) return inner; }
+  if (parsed.data && typeof parsed.data === 'object') { const inner = normalizeAction(parsed.data, depth + 1); if (inner) return inner; }
+  let a = parsed.action, thought = parsed.thought || parsed.reasoning || '';
+  if (typeof a === 'string' && /^\s*\{/.test(a)) { try { a = JSON.parse(a); } catch (e) {} }
+  if (a && typeof a === 'object' && a.function && typeof a.function === 'object') a = a.function;
+  if (parsed.function && typeof parsed.function === 'object') a = parsed.function;
+  if (a && typeof a === 'object' && a.action && typeof a.action === 'string') {
+    const args = a.args || a.arguments || a.parameters || a.input || {};
+    a = { tool: a.action, args };
+  }
+  if (!a || typeof a !== 'object') {
+    const name = typeof parsed.tool === 'string' ? parsed.tool : (typeof parsed.name === 'string' ? parsed.name : '');
+    if (name) a = { tool: name, args: parsed.args || parsed.arguments || parsed.parameters || parsed.input || {} };
+    else if (typeof parsed.action === 'string') a = { tool: parsed.action, args: parsed.args || parsed.arguments || parsed.parameters || {} };
+    else return null;
+  }
+  let tool = a.tool || a.name || a.type || a.action;
+  if (typeof tool !== 'string') return null;
+  tool = tool.trim().replace(/^functions?\./i, '');
+  const key = tool.toLowerCase().replace(/[\s-]+/g, '_');
+  if (!TOOL_NAMES.has(key)) tool = TOOL_ALIASES[key.replace(/_/g, '')] || TOOL_ALIASES[key] || tool;
+  else tool = key;
+  if (!TOOL_NAMES.has(tool)) return null;
+  let args = a.args || a.arguments || a.parameters || a.input || a.body || {};
+  if (typeof args === 'string') { try { args = JSON.parse(args); } catch (e) { args = {}; } }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) args = {};
+  return { tool, args, thought: typeof thought === 'string' ? thought : '' };
 }
 function slugify(s) { return String(s || 'project').toLowerCase().replace(/[^\w\u0400-\u04FF]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'project'; }
 

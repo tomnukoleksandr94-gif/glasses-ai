@@ -354,4 +354,5 @@ function markIn(root, q, hits) {
 
 GL.UI = { projectCard, Actions };
 GL.Viewer = Viewer;
+GL.Viewer.buildDoc = buildDoc;
 })();

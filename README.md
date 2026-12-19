@@ -12,7 +12,7 @@
 | Create Image | Позначений водяним знаком DEMO плейсхолдер, не результат ШІ | Реальна генерація через `/api/image` |
 | Analyze Image | Лише реально виміряні дані: розмір, формат, палітра, яскравість; OCR (Tesseract.js, у браузері) за запитом «прочитай текст» | Опис і аналіз через `/api/vision` |
 | Video Studio | Недоступний: жодного GIF, слайдшоу чи статичного зображення замість відео | Реальні async-задачі Magic Hour; увімкнення явно через backend env, лише 480p free-plan моделі |
-| Coding | Детермінований шаблонний рушій (сайти, ігри, Telegram Mini App, Python, JS-модулі) і локальні правки (колір, секції, оптимізація, пояснення) | Код від моделі через `/api/code` у тому самому форматі файлів |
+| Coding | Детермінований шаблонний рушій (сайти, ігри, Telegram Mini App, Python, JS-модулі) і локальні правки (колір, секції, оптимізація, пояснення) | Coding Agent: читання проєкту, план, правки через інструменти, реальні перевірки, виправлення помилок і diff перед застосуванням; режими Ask, Plan, Code, Auto. Деталі та чесні обмеження — [docs/CODE_ENGINE.md](docs/CODE_ENGINE.md) |
 
 Спільне для всіх режимів: картки файлів і проєктів (Open, Preview, Download, Share), повноекранний редактор із підсвічуванням, номерами рядків і пошуком, live preview в ізольованому `sandbox` iframe (Desktop/Mobile, Refresh, Fullscreen), завантаження .zip, Web Share API з файлами, теми Light/Dark/Glass, мобільна адаптація.
 
@@ -32,6 +32,11 @@ js/f-image.js         генерація зображень і Image Studio
 js/f-video.js         Video Studio і клієнтський Video Provider Manager
 js/f-vision.js        аналіз зображень (локальні виміри, OCR, Vision API)
 js/f-tools.js         меню інструментів, розпізнавання намірів, роутер провайдерів
+js/f-code-engine.js   Coding Agent: інструменти, перевірки, режими, безпечні шляхи
+js/f-code-ui.js       панель агента, diff, вибір режиму в Coding
+css/code.css          стилі агента й анімацій статусів
+docs/CODE_ENGINE.md   архітектура, безпека, обмеження, запуск
+tests/code-engine/    набір реальних задач для оцінювання агента
 server/server.js      необов'язковий backend без залежностей (Node 18+)
 server/video/         серверний Video Provider Manager і Magic Hour provider
 sw.js, manifest.webmanifest, icons/   PWA
@@ -49,8 +54,9 @@ python3 -m http.server 8000     # потім відкрити http://localhost:8
 
 1. Розгорніть `server/` на будь-якому Node-хостингу (Render, Railway, Fly.io, VPS). Є `Dockerfile` і `render.yaml`.
 2. Задайте змінну середовища `OPENAI_API_KEY` (за потреби `OPENAI_BASE_URL`, `CHAT_MODEL`, `FAST_MODEL`, `SMART_MODEL`, `CODE_MODEL`, `VISION_MODEL`, `IMAGE_MODEL`, `ALLOWED_ORIGINS`; див. `server/.env.example`).
-3. Для Video Studio додатково задайте `MAGIC_HOUR_API_KEY` і `ENABLE_VIDEO=1`. Без обох змінних відео-маршрути вимкнені, а студія чесно показує причину. Ключ залишається тільки на сервері.
-4. У застосунку: Settings, AI Backend, вставте URL сервера і натисніть Save & test. Статус покаже, які можливості доступні.
+3. За бажанням задайте `ENABLE_SANDBOX_EXEC=1`, щоб дозволити обмежений sandbox-перевірки синтаксису для Coding Agent (`node --check`, `python -m py_compile`, `JSON.parse`); довільні команди не виконуються. Без цієї змінної агент користується локальними перевірками.
+4. Для Video Studio додатково задайте `MAGIC_HOUR_API_KEY` і `ENABLE_VIDEO=1`. Без обох змінних відео-маршрути вимкнені, а студія чесно показує причину. Ключ залишається тільки на сервері.
+5. У застосунку: Settings, AI Backend, вставте URL сервера і натисніть Save & test. Статус покаже, які можливості доступні.
 
 Контракт API:
 
@@ -58,6 +64,8 @@ python3 -m http.server 8000     # потім відкрити http://localhost:8
 - `POST /api/chat` приймає `{ messages, mode }` і повертає `{ text, model }`; `mode` — `fast` або `smart`
 - `POST /api/chat/stream` приймає `{ messages, mode }` і віддає SSE-події `{ text }`, потім `{ done, model, text }` або `{ error }`
 - `POST /api/code` приймає `{ messages, files }` і повертає `{ message, name, title, description, files: [{ name, content }] }`
+- `POST /api/agent` приймає `{ system, messages, role, json, temperature, max_tokens }` і повертає `{ text, model, role, usage }`; використовується Coding Agent, модель повертається та показується без вигаданих назв
+- `POST /api/exec` приймає `{ files, checks }` і повертає результати перевірок; вимкнений (501), доки не задано `ENABLE_SANDBOX_EXEC=1`
 - `POST /api/vision` приймає `{ question, images: [{ type, data }] }` і повертає `{ text }`
 - `POST /api/image` приймає `{ prompt, style, ratio, seed }` і повертає `{ image }` (data URL або URL)
 - `GET /api/video/capabilities` повертає доступність провайдера, підтримувані режими, моделі, тривалості, aspect ratio, audio і resolution; навіть без ключа відповідає `200` з `configured:false`

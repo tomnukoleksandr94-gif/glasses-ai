@@ -747,6 +747,7 @@ class MessageView {
       return;
     }
     this.thinkSlot = h('span', { class: 'slot' });
+    this.thinkLabel = h('span', { class: 'shimmer think-lbl', text: 'Thinking...' });
     this.genSlot = h('span', { class: 'slot' });
     this.mdEl = h('div', { class: 'md' });
     this.xEl = h('div', { class: 'msg-x' });
@@ -760,7 +761,7 @@ class MessageView {
     regen.dataset.guard = '';
     this.el = h('article', { class: 'msg msg-ai', data: { id: m.id, state: m.status || 'done' } },
       h('div', { class: 'ai-head' }, Logo.create('mark'), h('span', { text: 'GLASSES' }), h('span', { class: 'time', text: fmtTime(m.ts) })),
-      this.cx('think', h('div', { class: 'think-row' }, this.thinkSlot, h('span', { class: 'shimmer', text: 'GLASSES is thinking...' }))),
+      this.cx('think', h('div', { class: 'think-row' }, this.thinkSlot, this.thinkLabel)),
       this.mdEl, this.xEl,
       this.cx('gen', h('div', { class: 'gen-row' }, this.genSlot, h('span', { text: 'Generating...' }))),
       this.cx('err', h('div', { class: 'err-row' }, icon('alert', 'sm'), this.errText, this.retryBtn)),
@@ -787,6 +788,18 @@ class MessageView {
     else if (slot.firstChild) slot._t = setTimeout(() => { slot.replaceChildren(); }, cssMs('--t') + 60);
   }
   setText(t) { this.md.update(t); }
+  /** Real status line under the thinking dots. Ignored once the message is no longer thinking/generating. */
+  setThink(text) {
+    if (!this.thinkLabel) return;
+    const t = String(text || '').trim();
+    if (!t || this.thinkLabel.textContent === t) return;
+    const st = this.msg.status;
+    if (st !== 'thinking' && st !== 'generating') return;
+    this.thinkLabel.textContent = t;
+    this.thinkLabel.classList.remove('swap');
+    void this.thinkLabel.offsetWidth;
+    this.thinkLabel.classList.add('swap');
+  }
   refreshX() { if (GL.hooks.renderX) GL.hooks.renderX(this); }
   syncReaction() {
     const r = this.msg.reaction;
@@ -1180,12 +1193,13 @@ const Chat = {
       const history = chat.messages.slice(0, idx);
       const thinkMs = 650 + Math.random() * 700;
       const ctx = { messages: history, signal: ctrl.signal, avoid: opts.avoid, chat, ai, view };
+      view.setThink('Thinking...');
       let res, streamed = false;
       if (Provider.current.canStream && Provider.current.canStream(ctx)) {
         try {
           res = await Provider.current.stream(ctx, delta => {
             if (ctrl.signal.aborted) return;
-            if (!ai.text) view.setState('generating');
+            if (!ai.text) { view.setState('generating'); view.setThink('Writing response...'); }
             ai.text += delta; view.setText(ai.text); Thread.autoScroll();
           });
           streamed = true;
@@ -1200,7 +1214,10 @@ const Chat = {
         if (ctrl.signal.aborted) throw abortErr();
         if (res.x) { ai.x = Object.assign(ai.x || {}, res.x); }
         view.el.removeAttribute('data-xbusy');
+        view.setThink('Preparing response...');
+        await new Promise(r => requestAnimationFrame(() => r()));
         view.setState('generating');
+        view.setThink('Writing response...');
         await Typewriter.run(res.text, partial => { ai.text = partial; view.setText(partial); Thread.autoScroll(); }, ctrl.signal);
       } else {
         if (ctrl.signal.aborted) throw abortErr();

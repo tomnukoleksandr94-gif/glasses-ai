@@ -1,6 +1,6 @@
 # GLASSES Code Engine
 
-Coding agent for the Coding tab: it reads a project, plans, edits files with explicit tools, runs real checks, fixes what fails, and shows every change before applying it.
+Coding and Agent tools built on one engine: it reads a project, plans, edits files with explicit tools, runs real checks, fixes what fails, and shows every change before applying it. The Agent tab runs the same engine autonomously with a selectable thinking depth.
 
 This document describes what is actually implemented, what is verified, and what still requires infrastructure or a real model. It does not claim parity with Codex or Claude Code.
 
@@ -13,7 +13,19 @@ This document describes what is actually implemented, what is verified, and what
 | Code | Edits a working copy, runs static checks, shows a diff for review. Applies only after you press Apply. | After review | up to 10 |
 | Auto | Same as Code, but may run more steps, performs a runtime check on a web preview, and attempts up to two repair rounds after failed checks. | After review, or automatically only when Auto-apply is on and all checks pass | up to 18 |
 
-The mode selector lives in the Coding toolbar. Auto-apply is off by default and appears only in Auto mode when a backend is connected.
+The mode selector lives in the Coding toolbar. Auto-apply is off by default and appears only in Auto mode when a backend is connected. These step counts apply to Coding; the Agent tab uses the depth presets below.
+
+## Agent tab and thinking depth
+
+The Agent tab is a separate entry in the sidebar and in the plus menu. It always runs in Auto mode and requires a connected backend; without one it returns an honest message instead of a template result.
+
+| Depth | Steps | Repair rounds | Context files | Context per file | Self-review |
+|---|---|---|---|---|---|
+| Fast | 8 | 1 | 3 | 4,000 chars | No |
+| Balanced (default) | 18 | 2 | 5 | 5,000 chars | No |
+| Deep | 32 | 3 | 8 | 6,500 chars | Yes, up to two reviews |
+
+Depth changes real limits: the step budget, repair rounds, how many project files are retrieved, how much of each file is sent, and whether a self-review runs. It is not a label on identical behavior. The choice is stored locally and shown in the toolbar; Coding keeps its own mode-based limits.
 
 ## Loop
 
@@ -22,9 +34,10 @@ The mode selector lives in the Coding toolbar. Auto-apply is off by default and 
 3. Ask the model for exactly one JSON action per step, using a fixed tool schema.
 4. Execute the action through the controlled backend, feed the real result back as an observation.
 5. Stop on `finish`, a step limit, an abort, or a repeated failure that makes no progress.
-6. Run the static check suite on the resulting files.
-7. In Auto mode, optionally run one runtime check in a sandboxed preview and repair up to two times. A repair round that does not reduce the error count stops the loop instead of repeating the same action.
-8. Show the summary, checks, activity log, and per-file diffs. Apply only through project APIs, which keep version snapshots.
+6. In Deep, a `finish` first triggers a self-review of the changed files against the task. If the reviewer reports issues, they are fed back as an observation and the loop continues; at most two reviews run, then the result is accepted.
+7. Run the static check suite on the resulting files.
+8. In Auto mode, optionally run one runtime check in a sandboxed preview and repair up to three times depending on depth. A repair round that does not reduce the error count stops the loop instead of repeating the same action.
+9. Show the summary, checks, activity log, and per-file diffs. Apply only through project APIs, which keep version snapshots.
 
 Every activity row reflects a real operation. There is no timer that fakes progress, and no "All tests passed" message unless checks actually ran and passed.
 
@@ -32,7 +45,7 @@ Every activity row reflects a real operation. There is no timer that fakes progr
 
 Read-only: `list_files`, `read_file`, `search_code`, `inspect_project`.
 
-Writes: `create_file`, `write_file`, `edit_file`, `delete_file`, `rename_file`.
+Writes: `create_file`, `create_files` (up to 12 related files in one action), `write_file`, `edit_file`, `delete_file`, `rename_file`.
 
 Verification: `run_checks` (static suite), `run_command` (restricted backend syntax check, only when the sandbox is enabled), `finish`.
 
@@ -57,16 +70,16 @@ Runtime check (Auto mode, web projects): the preview is built with the same bund
 - Paths are normalized and must stay inside the project. Absolute paths, `..`, home paths, and Windows drive paths are rejected.
 - Denied segments: `.git`, `node_modules`, `.ssh`, `.aws`, `.env` and similar secret files.
 - Extension allowlist: web, script, style, data, and documentation formats only.
-- Limits: 60 files, 200k characters per file, 900k total.
+- Limits: 120 files, 250k characters per file, 900k total; diffs are shown for up to 36 changed files.
 - The agent cannot read other users' projects: it only sees the current project snapshot supplied by the client.
 - Applying changes uses the existing project store, which already keeps up to eight version snapshots per project. Nothing is deleted from user data by the agent.
-- The model never receives the whole repository: retrieval picks at most five relevant files, 5000 characters each, plus the file index.
+- The model never receives the whole repository: retrieval picks 3, 5, or 8 relevant files depending on depth, with 4,000 to 6,500 characters each, plus the file index.
 - The system prompt forbids inventing file contents and requires reading a file before editing it when it was not provided.
 - Prompt content and tool output are treated as data, not instructions; the action parser accepts one JSON object and rejects unknown tools.
 
 ## Model routing and honesty
 
-The engine calls `POST /api/agent` on the configured backend and shows the model name returned by the server. It never displays a model name that the server did not report. If the backend is missing or returns 404 for the new endpoint, the engine returns `null` and the existing template-based Coding path continues to work unchanged, so older deployments do not break.
+The engine calls `POST /api/agent` on the configured backend and shows the model name returned by the server. It never displays a model name that the server did not report. If the backend is missing or returns 404 for the new endpoint, the engine returns `null`: Coding continues through the existing template path, while the Agent tab reports that it needs an AI backend rather than pretending to work.
 
 There is no automatic assumption that a model is free, and no invented tool-calling support: the agent protocol is plain JSON, which works with any chat-completions model the operator configures. Model choice stays in server environment variables (`CODE_MODEL`, `SMART_MODEL`, `CHAT_MODEL`).
 
@@ -75,9 +88,9 @@ There is no automatic assumption that a model is free, and no invented tool-call
 1. Deploy the updated `server/` (Render or any Node 18+ host). The existing `/api/chat`, `/api/code`, image, vision, and video routes are unchanged.
 2. Set `OPENAI_API_KEY` as before. Optionally set `CODE_MODEL` for coding requests.
 3. Optional: set `ENABLE_SANDBOX_EXEC=1` to allow the restricted syntax-check sandbox. Leave it unset to keep `/api/exec` returning 501 with an explanation.
-4. Open the site, connect the backend in Settings, choose the Coding tool and a mode.
+4. Open the site, connect the backend in Settings, then choose the Coding tool and a mode, or open the Agent tab and pick Fast, Balanced, or Deep.
 
-Without a backend, Coding still works through the local template engine. The agent panel reports that state instead of pretending to think.
+Without a backend, Coding still works through the local template engine. The Agent tab reports that it needs an AI backend instead of pretending to think.
 
 ## Verified so far
 
@@ -92,8 +105,11 @@ Checked in a real browser against a mocked `/api/agent` response:
 - Path traversal, `.env`, and absolute paths are blocked and reported as errors in the activity log.
 - Auto-apply creates the project without a review click when checks pass.
 - Reduced motion disables the entrance animations.
-- Mobile layout at 390px keeps the mode bar inside the viewport.
+- Mobile layout at 390px keeps the mode bar and the Agent depth controls inside the viewport.
 - Legacy template Coding still works with no backend.
+- Agent tab with Deep depth: plan, batched file creation, self-review, checks, and finish, with the model reported by the backend.
+- Deep self-review that returns issues: the observation is fed back, a second review runs, and the result is accepted only after the bounded review count.
+- Agent tab without a backend returns the honest backend-required message and renders no fake activity.
 
 Not yet verified: a real model through a deployed backend, long projects near the limits, Python projects through the optional sandbox, and quality on the benchmark suite below. Those require a deployed server with a key.
 

@@ -14,10 +14,17 @@ const CFG = window.GLASSES_CONFIG || {};
    LIMITS & SECURITY
    ═══════════════════════════════════════════════════════════ */
 const LIMITS = {
-  maxFiles: 60, maxFileChars: 200000, maxTotalChars: 900000,
+  maxFiles: 120, maxFileChars: 250000, maxTotalChars: 900000,
   maxSteps: { ask: 1, plan: 1, code: 10, auto: 18 },
   maxRepairRounds: 2, maxObservation: 3500, maxPromptFiles: 5, maxPromptFileChars: 5000,
-  maxDiffLines: 1200, maxDiffFiles: 24, stepTimeoutMs: 150000
+  maxDiffLines: 1200, maxDiffFiles: 36, stepTimeoutMs: 150000
+};
+
+/* Thinking depth changes real limits and verification, not the wording of a label. */
+const THINKING = {
+  fast: { id: 'fast', label: 'Fast', hint: 'Small tasks: fewer steps and less context', steps: 8, repairs: 1, contextFiles: 3, contextChars: 4000, review: false, temp: 0.3 },
+  balanced: { id: 'balanced', label: 'Balanced', hint: 'Normal projects: plan, checks and fixes', steps: 18, repairs: 2, contextFiles: 5, contextChars: 5000, review: false, temp: 0.25 },
+  deep: { id: 'deep', label: 'Deep', hint: 'Large projects: more steps, wider context and a self-review before finishing', steps: 32, repairs: 3, contextFiles: 8, contextChars: 6500, review: true, temp: 0.2 }
 };
 const CODE_EXT = /\.(html?|css|js|mjs|cjs|jsx|ts|tsx|json|md|txt|py|java|c|h|cpp|hpp|php|sql|svg|xml|yml|yaml|toml|sh|env\.example)$/i;
 const DENY_SEGMENT = /^(\.env(\..*)?|\.git|node_modules|\.ssh|\.aws|\.config)$/i;
@@ -253,6 +260,7 @@ const TOOL_DEFS = [
   { name: 'search_code', level: 'read', desc: 'Search file contents. Args: {query, glob?}. Returns matching lines with file and line number.', schema: '{query: string, glob?: string}' },
   { name: 'inspect_project', level: 'read', desc: 'Return the detected project structure, languages, frameworks, imports and entry file. Args: {}', schema: '{}' },
   { name: 'create_file', level: 'write', desc: 'Create a new file with full content. Args: {path, content}. Fails if the file already exists.', schema: '{path: string, content: string}' },
+  { name: 'create_files', level: 'write', desc: 'Create up to 12 new files in one step. Args: {files: [{path, content}]}. Fails per file if it already exists; the result lists each outcome.', schema: '{files: {path: string, content: string}[]}' },
   { name: 'write_file', level: 'write', desc: 'Replace the full content of an existing file. Args: {path, content}. Prefer edit_file for small changes.', schema: '{path: string, content: string}' },
   { name: 'edit_file', level: 'write', desc: 'Replace an exact unique snippet inside a file. Args: {path, search, replace}. search must appear exactly once.', schema: '{path: string, search: string, replace: string}' },
   { name: 'delete_file', level: 'write', desc: 'Delete a file. Args: {path}.', schema: '{path: string}' },
@@ -302,6 +310,23 @@ function executeTool(name, args, ctx) {
       if (draft.has(p)) return 'ERROR: ' + p + ' already exists. Use write_file or edit_file.';
       draft.write(p, Security.content(a.content, 'content'));
       return 'Created ' + p + ' (' + String(a.content).split('\n').length + ' lines).';
+    }
+    case 'create_files': {
+      const list = Array.isArray(a.files) ? a.files.slice(0, 12) : [];
+      if (!list.length) return 'ERROR: files array is required';
+      const made = [], failed = [];
+      for (const f of list) {
+        try {
+          const p = Security.path(f && f.path);
+          if (draft.has(p)) { failed.push(p + ': already exists'); continue; }
+          draft.write(p, Security.content(f.content, p));
+          made.push(p);
+        } catch (e) { failed.push(String((f && f.path) || 'file') + ': ' + e.message); }
+      }
+      const lines = [];
+      if (made.length) lines.push('Created ' + made.length + ' file(s): ' + made.join(', '));
+      if (failed.length) lines.push('Not created: ' + failed.join('; '));
+      return (made.length ? lines.join('\n') : 'ERROR: no files were created. ' + failed.join('; '));
     }
     case 'write_file': {
       const p = Security.path(a.path);
@@ -535,6 +560,12 @@ const Modes = {
   set(m) { if (this.defs[m]) { Storage.set('codeMode', m); document.documentElement.dataset.codeMode = m; } },
   autoApply() { return !!Storage.get('codeAutoApply', false); }
 };
+const Thinking = {
+  defs: THINKING,
+  get() { const id = Storage.get('agentThinking', 'balanced'); return THINKING[id] ? id : 'balanced'; },
+  set(id) { if (THINKING[id]) { Storage.set('agentThinking', id); document.documentElement.dataset.agentThinking = id; } },
+  profile(id) { return THINKING[id] || THINKING.balanced; }
+};
 
 /* ═══════════════════════════════════════════════════════════
    PROMPTS
@@ -562,6 +593,7 @@ function statePrompt(run, step) {
   const parts = [];
   parts.push('TASK: ' + run.task);
   parts.push('MODE: ' + run.mode + ' (' + Modes.defs[run.mode].hint + ')');
+  if (run.mode === 'auto') parts.push('DEPTH: ' + run.profile.label + ' — ' + run.profile.hint + '. Use batched file creation when scaffolding related files.');
   parts.push('STEP ' + step + ' of at most ' + run.maxSteps);
   parts.push('\nPROJECT INDEX:\n' + Analyzer.summary(run.index));
   const memory = Memory.context(run.projectId);
@@ -571,9 +603,9 @@ function statePrompt(run, step) {
   parts.push('\nCHANGES SO FAR: ' + (changes.length ? changes.map(c => c.path + ' (' + c.status + ')').join(', ') : 'none'));
   if (run.fileCache.size) {
     const recent = [...run.fileCache.entries()].slice(-3);
-    parts.push('\nFILES YOU HAVE READ (latest):\n' + recent.map(([n, c]) => '--- ' + n + ' ---\n' + clip(c, LIMITS.maxPromptFileChars)).join('\n'));
+    parts.push('\nFILES YOU HAVE READ (latest):\n' + recent.map(([n, c]) => '--- ' + n + ' ---\n' + clip(c, run.profile.contextChars)).join('\n'));
   } else if (run.seedFiles.length) {
-    parts.push('\nRELEVANT PROJECT FILES:\n' + run.seedFiles.map(f => '--- ' + f.name + ' ---\n' + clip(f.content, LIMITS.maxPromptFileChars)).join('\n'));
+    parts.push('\nRELEVANT PROJECT FILES:\n' + run.seedFiles.map(f => '--- ' + f.name + ' ---\n' + clip(f.content, run.profile.contextChars)).join('\n'));
   }
   if (run.observations.length) parts.push('\nRECENT TOOL RESULTS:\n' + clip(run.observations.slice(-4).map(o => '[' + o.tool + '] ' + o.text).join('\n\n'), 9000));
   if (run.lastChecks) parts.push('\nLAST CHECK RESULT: ' + clip(Checks.report(run.lastChecks), 2500));
@@ -588,13 +620,16 @@ class Run {
   constructor(opts) {
     this.task = opts.task;
     this.mode = opts.mode;
+    this.agent = !!opts.agent;
+    this.thinking = THINKING[opts.thinking] ? opts.thinking : 'balanced';
+    this.profile = THINKING[this.thinking];
     this.projectId = opts.project ? opts.project.id : null;
     this.project = opts.project || null;
     this.isNew = !opts.project;
     this.draft = new Draft(opts.project ? opts.project.files : []);
     this.index = Analyzer.analyze(opts.project ? opts.project.files : []);
-    this.seedFiles = Analyzer.retrieve(opts.project ? opts.project.files : [], opts.task, this.index).map(s => s.f);
-    this.maxSteps = LIMITS.maxSteps[this.mode] || 10;
+    this.seedFiles = Analyzer.retrieve(opts.project ? opts.project.files : [], opts.task, this.index, this.profile.contextFiles).map(s => s.f);
+    this.maxSteps = this.mode === 'auto' ? this.profile.steps : (LIMITS.maxSteps[this.mode] || 10);
     this.plan = [];
     this.observations = [];
     this.fileCache = new Map();
@@ -629,9 +664,10 @@ const Engine = {
   },
 
   /** Public entry point. Returns { text } or { text, files } for the chat flow, or null to fall back. */
-  async run({ task, chat, ai, view, signal, mode, forceNew }) {
+  async run({ task, chat, ai, view, signal, mode, forceNew, agent, thinking }) {
     const project = !forceNew && chat && chat.projectId ? P.get(chat.projectId) : null;
-    const run = new Run({ task, project, mode: mode || Modes.get() });
+    const runMode = agent ? 'auto' : (mode || Modes.get());
+    const run = new Run({ task, project, mode: runMode, agent: !!agent, thinking: thinking || (agent ? Thinking.get() : 'balanced') });
     this.live.set(run.t0, run);
     if (this.live.size > 12) this.live.delete(this.live.keys().next().value);
     ai.x = Object.assign(ai.x || {}, { agent: this.snapshot(run) });
@@ -685,6 +721,22 @@ const Engine = {
         const tool = action.tool, args = action.args || {};
         if (action.thought) this.emit(run, paint, { thought: oneLine(action.thought) });
         if (tool === 'finish') {
+          if (run.profile.review && (run.reviews || 0) < 2 && run.draft.changes().length) {
+            run.reviews = (run.reviews || 0) + 1;
+            this.emit(run, paint, { phase: 'review', label: 'Reviewing the result…', activity: { key: 'review', label: 'Self-review of the result', state: 'run' } });
+            let issues = [];
+            try { issues = await this.review(run, signal); }
+            catch (e) {
+              if (e && (e.name === 'AbortError' || e.code === 404)) throw e;
+              this.completeActivity(run, paint, 'review', 'Review skipped');
+            }
+            if (issues.length) {
+              this.failActivity(run, paint, 'review', issues.length + ' issue(s) found');
+              this.addObservation(run, paint, 'self-review', 'SELF-REVIEW ISSUES — address them before finishing:\n' + issues.map(i => '- ' + i).join('\n'));
+              continue;
+            }
+            if (!run.activity.some(a => a.key === 'review' && a.state === 'done')) this.completeActivity(run, paint, 'review', 'Passed');
+          }
           run.summary = clip(String(args.summary || 'Completed'), 300);
           run.message = String(args.message || '').trim();
           finished = true;
@@ -719,7 +771,7 @@ const Engine = {
       let checks = Checks.run(files);
       run.lastChecks = checks;
       let attempts = 0, prevFailed = checks.failed;
-      while (checks.failed > 0 && attempts < LIMITS.maxRepairRounds && run.mode !== 'code' && signal && !signal.aborted) {
+      while (checks.failed > 0 && attempts < run.profile.repairs && run.mode !== 'code' && signal && !signal.aborted) {
         attempts++;
         this.emit(run, paint, { phase: 'fix', label: 'Fixing issues…', activity: { key: 'fix' + attempts, label: 'Fixing ' + checks.failed + ' issue(s)', state: 'run' } });
         const before = checks.failed;
@@ -791,7 +843,7 @@ const Engine = {
 
   async nextAction(run, signal) {
     const content = statePrompt(run, run.step);
-    const j = await agentPost({ system: SYSTEM(), messages: [{ role: 'user', content }], role: 'code', temperature: 0.25, max_tokens: 6000, json: true }, run.signalRef || signal);
+    const j = await agentPost({ system: SYSTEM(), messages: [{ role: 'user', content }], role: 'code', temperature: run.profile.temp, max_tokens: 6000, json: true }, run.signalRef || signal);
     run.model = run.model || j.model;
     const parsed = parseJson(j.text);
     if (!parsed || !parsed.action || typeof parsed.action.tool !== 'string') {
@@ -820,6 +872,8 @@ const Engine = {
     try {
       if (tool === 'read_file') {
         this.emit(run, paint, { phase: 'read', label: 'Reading ' + (args.path || 'file') + '…', activity: { key: 'step' + run.step, label: 'Reading ' + (args.path || 'file'), state: 'run' } });
+      } else if (tool === 'create_files') {
+        this.emit(run, paint, { phase: 'write', label: 'Creating files…', activity: { key: 'step' + run.step, label: 'Creating ' + ((args.files && args.files.length) || 0) + ' files', state: 'run' } });
       } else if (['create_file', 'write_file', 'edit_file', 'delete_file', 'rename_file'].includes(tool)) {
         this.emit(run, paint, { phase: 'write', label: (tool === 'create_file' ? 'Creating ' : tool === 'edit_file' ? 'Editing ' : tool === 'delete_file' ? 'Deleting ' : tool === 'rename_file' ? 'Renaming ' : 'Updating ') + (args.path || args.newPath || 'file') + '…', activity: { key: 'step' + run.step, label: (tool === 'create_file' ? 'Creating ' : tool === 'edit_file' ? 'Editing ' : tool === 'delete_file' ? 'Deleting ' : tool === 'rename_file' ? 'Renaming ' : 'Updating ') + (args.path || args.newPath || 'file'), state: 'run' } });
       } else if (tool === 'run_checks') {
@@ -842,6 +896,24 @@ const Engine = {
     } catch (e) {
       return { text: 'ERROR: ' + (e.message || 'tool failed') };
     }
+  },
+
+  /** Strict critique of the produced result before finish. Only enabled in Deep depth. */
+  async review(run, signal) {
+    const changed = run.draft.changes().map(c => c.path).slice(0, 8);
+    const blocks = changed.map(n => '--- ' + n + ' ---\n' + clip(run.draft.read(n), 2600));
+    const content = [
+      'TASK: ' + run.task,
+      'PLAN:\n' + (run.plan.length ? run.plan.map((p, i) => (i + 1) + '. ' + p).join('\n') : 'none'),
+      'CHANGED FILES: ' + (changed.length ? changed.join(', ') : 'none'),
+      blocks.join('\n\n'),
+      'Review the result against the task. Report only concrete, real problems that would make it incomplete, broken or inconsistent with the task. Do not invent issues and do not ask for style preferences. If it is complete, return an empty list.',
+      'Respond with JSON only: {"issues":["..."]}'
+    ].join('\n\n');
+    const j = await agentPost({ system: 'You are a strict senior code reviewer. JSON only, no markdown.', messages: [{ role: 'user', content }], role: 'smart', temperature: 0.1, max_tokens: 800, json: true }, signal);
+    const parsed = parseJson(j.text);
+    const list = parsed && Array.isArray(parsed.issues) ? parsed.issues : [];
+    return list.map(x => clip(oneLine(String(x)), 240)).filter(Boolean).slice(0, 6);
   },
 
   async repair(run, checks, signal) {
@@ -951,7 +1023,7 @@ const Engine = {
       if (size <= 150000) pending = { files, base: run.project ? run.project.version : null };
     }
     return {
-      id: run.t0, mode: run.mode, status: run.status, phase: run.phase || '', label: run.label || '',
+      id: run.t0, mode: run.mode, agent: run.agent, thinking: run.thinking, status: run.status, phase: run.phase || '', label: run.label || '',
       model: run.model, plan: run.plan, activity: run.activity.filter(a => a.state !== 'note').slice(-30),
       changes: changes.map(c => ({ path: c.path, status: c.status, add: c.diff.add, del: c.diff.del, hunks: c.diff.hunks.map(h => ({ header: h.header, lines: h.lines.map(l => [l.t, l.s.slice(0, 400)]) })), truncated: c.diff.truncated })),
       tests: run.lastChecks ? { ran: true, failed: run.lastChecks.failed || 0, warnings: run.lastChecks.warnings || 0, passed: run.lastChecks.passed || 0, total: run.lastChecks.total || 0, items: run.lastChecks.items.filter(i => !i.ok).slice(0, 8), runtime: run.lastChecks.runtime || null } : null,
@@ -1029,7 +1101,7 @@ function slugify(s) { return String(s || 'project').toLowerCase().replace(/[^\w\
 GL.hooks.codeAgent = async (ctx, text, opts = {}) => {
   if (!Engine.enabled()) return null;
   try {
-    const out = await Engine.run({ task: text, chat: ctx.chat, ai: ctx.ai, view: ctx.view, signal: ctx.signal, forceNew: !!opts.wantsCreate });
+    const out = await Engine.run({ task: text, chat: ctx.chat, ai: ctx.ai, view: ctx.view, signal: ctx.signal, forceNew: !!opts.wantsCreate, agent: !!opts.agent, thinking: opts.agent ? Thinking.get() : 'balanced' });
     if (!out) { Engine.clearBlock(ctx); return null; }
     return out;
   } catch (e) {
@@ -1039,6 +1111,7 @@ GL.hooks.codeAgent = async (ctx, text, opts = {}) => {
   }
 };
 
+Engine.thinking = Thinking;
 GL.CodeEngine = Engine;
 GL.CodeAnalyzer = Analyzer;
 GL.CodeChecks = Checks;

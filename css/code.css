@@ -128,3 +128,8 @@ html[data-reduce="1"] .ag-spin,html[data-reduce="1"] .ag-status.s-running .ag-do
   .agent-block .btn.sm{min-height:36px}
   .ag-diff{font-size:11px;max-height:260px}
 }
+
+/* Agent entry point in the sidebar */
+.btn-agent{margin-top:-4px;background:var(--surface-2);color:var(--text);border:1px solid var(--border);box-shadow:none}
+.btn-agent .ic{color:var(--text-2)}
+html[data-glass=on] .btn-agent{background:var(--g-card)}

@@ -138,10 +138,14 @@ function validate(body, requireImage = true) {
   return { mode, model, prompt, resolution, seconds, audio, aspectRatio, image, maxCredits };
 }
 
+function providerInput(v) {
+  return { ...v, model: v.model.id };
+}
+
 async function estimate(body) {
   const v = validate({ ...body, maxCredits: body && body.maxCredits != null ? body.maxCredits : 1 }, false);
   const provider = providerOrThrow();
-  const out = await provider.estimate(v);
+  const out = await provider.estimate(providerInput(v));
   if (!Number.isInteger(out.credits) || out.credits < 1) throw fail('The provider did not return a usable credit estimate.', 502);
   return {
     ok: true,
@@ -158,14 +162,14 @@ async function estimate(body) {
 async function create(body) {
   const v = validate(body);
   const provider = providerOrThrow();
-  const price = await provider.estimate(v);
+  const price = await provider.estimate(providerInput(v));
   if (!Number.isInteger(price.credits) || price.credits < 1) throw fail('The provider did not return a usable credit estimate.', 502);
   if (price.credits > v.maxCredits) {
     throw fail('Estimated cost is ' + price.credits + ' credits, above the confirmed limit of ' + v.maxCredits + '. Check the cost again before generating.', 409);
   }
   const job = v.mode === 'image'
-    ? await provider.createImage(v)
-    : await provider.createText(v);
+    ? await provider.createImage(providerInput(v))
+    : await provider.createText(providerInput(v));
   if (!job.id) throw fail('The provider did not return a video job ID.', 502);
   return {
     ok: true,

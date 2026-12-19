@@ -11,6 +11,8 @@ const KEY = process.env.OPENAI_API_KEY || '';
 const BASE = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
 const IS_GEMINI = /googleapis\.com/.test(BASE);
 const CHAT_MODEL = process.env.CHAT_MODEL || (IS_GEMINI ? 'gemini-3.5-flash-lite' : 'gpt-4o-mini');
+const FAST_MODEL = process.env.FAST_MODEL || CHAT_MODEL;
+const SMART_MODEL = process.env.SMART_MODEL || CHAT_MODEL;
 const CODE_MODEL = process.env.CODE_MODEL || CHAT_MODEL;
 const VISION_MODEL = process.env.VISION_MODEL || CHAT_MODEL;
 const IMAGE_MODEL = process.env.IMAGE_MODEL || 'gpt-image-1';
@@ -78,6 +80,92 @@ async function upstream(pathname, body, timeout = 120000) {
   throw last;
 }
 const clean = msgs => (Array.isArray(msgs) ? msgs : []).slice(-30).map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '').slice(0, 20000) })).filter(m => m.content);
+const chatModels = mode => [...new Set([mode === 'fast' ? FAST_MODEL : SMART_MODEL, CHAT_MODEL].filter(Boolean))];
+
+async function chatComplete(messages, mode, timeout = 120000) {
+  let last;
+  for (const model of chatModels(mode)) {
+    try { return await upstream('/chat/completions', { model, messages }, timeout); }
+    catch (e) { last = e; }
+  }
+  throw last;
+}
+
+function sseWrite(res, obj) {
+  if (res.writableEnded || res.destroyed) return false;
+  try { res.write('data: ' + JSON.stringify(obj) + '\n\n'); return true; } catch (e) { return false; }
+}
+
+async function streamUpstream(pathname, body, timeout, onDelta, externalSignal) {
+  const timeoutSignal = AbortSignal.timeout(timeout);
+  const signal = externalSignal && AbortSignal.any ? AbortSignal.any([timeoutSignal, externalSignal]) : timeoutSignal;
+  const r = await fetch(BASE + pathname, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY }, body: JSON.stringify(body), signal });
+  if (!r.ok) {
+    let j = {}; try { j = await r.json(); } catch (e) {}
+    const msg = (j && j.error && j.error.message) || 'Upstream error ' + r.status;
+    throw Object.assign(new Error(msg), { code: 502 });
+  }
+  if (!r.body || typeof r.body.getReader !== 'function') throw Object.assign(new Error('Upstream stream is unavailable'), { code: 502 });
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = '', full = '', finished = false;
+  const handle = block => {
+    const data = block.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trimStart()).join('\n').trim();
+    if (!data) return;
+    if (data === '[DONE]') { finished = true; return; }
+    let j; try { j = JSON.parse(data); } catch (e) { return; }
+    const er = j && j.error;
+    if (er) throw Object.assign(new Error(er.message || 'Upstream stream error'), { code: 502 });
+    const delta = j && j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content;
+    if (typeof delta === 'string' && delta) { full += delta; onDelta(delta); }
+  };
+  while (!finished) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    buf = buf.replace(/\r\n/g, '\n');
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const block = buf.slice(0, i); buf = buf.slice(i + 2);
+      handle(block);
+      if (finished) break;
+    }
+  }
+  if (!finished && buf.trim()) handle(buf);
+  return full;
+}
+
+async function streamChat(b, onDelta, signal) {
+  const messages = [{ role: 'system', content: SYS_CHAT }, ...clean(b.messages)];
+  let last;
+  for (const model of chatModels(b.mode)) {
+    let started = false;
+    try {
+      const text = await streamUpstream('/chat/completions', { model, stream: true, messages }, 120000, delta => { started = true; onDelta(delta); }, signal);
+      return { text, model };
+    } catch (e) {
+      last = e;
+      if (started || (signal && signal.aborted)) throw e;
+    }
+  }
+  throw last;
+}
+
+async function streamChatRoute(b, req, res) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  if (res.flushHeaders) res.flushHeaders();
+  const ac = new AbortController();
+  const onClose = () => ac.abort();
+  req.on('close', onClose);
+  try {
+    const out = await streamChat(b, delta => sseWrite(res, { text: delta }), ac.signal);
+    sseWrite(res, { done: true, model: out.model, text: out.text });
+  } catch (e) {
+    if (!ac.signal.aborted) sseWrite(res, { error: e.message || 'Upstream error' });
+  } finally {
+    req.off('close', onClose);
+    if (!res.writableEnded && !res.destroyed) res.end();
+  }
+}
 
 function lint(out) {
   const p = [];
@@ -94,8 +182,8 @@ function lint(out) {
 }
 const routes = {
   async 'POST /api/chat'(b) {
-    const j = await upstream('/chat/completions', { model: CHAT_MODEL, messages: [{ role: 'system', content: SYS_CHAT }, ...clean(b.messages)] });
-    return { text: j.choices[0].message.content };
+    const j = await chatComplete([{ role: 'system', content: SYS_CHAT }, ...clean(b.messages)], b.mode);
+    return { text: j.choices[0].message.content, model: j.model };
   },
   async 'POST /api/code'(b) {
     const ctx = Array.isArray(b.files) && b.files.length ? '\n\nCurrent project files:\n' + b.files.slice(0, 20).map(f => '--- ' + f.name + ' ---\n' + String(f.content || '').slice(0, 60000)).join('\n') : '';
@@ -149,14 +237,19 @@ http.createServer(async (req, res) => {
   cors(req, res);
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   const url = new URL(req.url, 'http://x');
-  if (url.pathname === '/api/health') return send(res, 200, { ok: true, chat: !!KEY, vision: !!KEY, image: ENABLE_IMAGE && (IMAGE_PROVIDER === 'pollinations' || !!KEY), version: '2.0.0' });
+  if (url.pathname === '/api/health') return send(res, 200, { ok: true, chat: !!KEY, stream: !!KEY, vision: !!KEY, image: ENABLE_IMAGE && (IMAGE_PROVIDER === 'pollinations' || !!KEY), models: { chat: SMART_MODEL, fast: FAST_MODEL, code: CODE_MODEL, vision: VISION_MODEL }, version: '2.0.0' });
   const handler = routes[req.method + ' ' + url.pathname];
+  const streamRoute = req.method === 'POST' && url.pathname === '/api/chat/stream';
   if (url.pathname.startsWith('/api/')) {
-    if (!handler) return send(res, 404, { error: 'Not found' });
+    if (!handler && !streamRoute) return send(res, 404, { error: 'Not found' });
     const freeImage = url.pathname === '/api/image' && IMAGE_PROVIDER === 'pollinations' && ENABLE_IMAGE;
     if (!KEY && !freeImage) return send(res, 501, { error: 'AI is not configured on this server: set OPENAI_API_KEY (a free Gemini or Groq key works, see README).' });
     if (limited(req.socket.remoteAddress || 'x')) return send(res, 429, { error: 'Too many requests, try again in a minute.' });
-    try { return send(res, 200, await handler(await readBody(req))); }
+    try {
+      const body = await readBody(req);
+      if (streamRoute) return await streamChatRoute(body, req, res);
+      return send(res, 200, await handler(body));
+    }
     catch (e) { console.error(e.message); return send(res, e.code || 500, { error: e.message }); }
   }
   // static files

@@ -12,6 +12,7 @@
 | Create Image | Позначений водяним знаком DEMO плейсхолдер, не результат ШІ | Реальна генерація через `/api/image` |
 | Analyze Image | Лише реально виміряні дані: розмір, формат, палітра, яскравість; OCR (Tesseract.js, у браузері) за запитом «прочитай текст» | Опис і аналіз через `/api/vision` |
 | Video Studio | Недоступний: жодного GIF, слайдшоу чи статичного зображення замість відео | Реальні async-задачі Magic Hour; увімкнення явно через backend env, лише 480p free-plan моделі |
+| Memory | Локальна база памʼяті в IndexedDB: зберігає нотатки з чатів, факти після «Запамʼятай, що …», показує їх у Settings і дозволяє забути | Релевантні спогади додаються до наступного запиту в підключену модель; поточна модель не отримує всю базу, лише кілька коротких фрагментів. Деталі — [docs/MEMORY.md](docs/MEMORY.md) |
 | Coding | Детермінований шаблонний рушій (сайти, ігри, Telegram Mini App, Python, JS-модулі) і локальні правки (колір, секції, оптимізація, пояснення) | Coding Agent: читання проєкту, план, правки через інструменти, реальні перевірки, виправлення помилок і diff перед застосуванням; режими Ask, Plan, Code, Auto. Деталі та чесні обмеження — [docs/CODE_ENGINE.md](docs/CODE_ENGINE.md) |
 | Agent | Недоступний: чесно повідомляє, що потрібен AI backend, і не підставляє шаблон | Автономний агент для великих проєктів: читає проєкт, планує, створює файли пакетно, перевіряє результат і виправляє помилки; глибина Fast, Balanced або Deep з різними лімітами кроків, контексту й самоперевіркою в Deep. Деталі — [docs/CODE_ENGINE.md](docs/CODE_ENGINE.md) |
 
@@ -33,10 +34,12 @@ js/f-image.js         генерація зображень і Image Studio
 js/f-video.js         Video Studio і клієнтський Video Provider Manager
 js/f-vision.js        аналіз зображень (локальні виміри, OCR, Vision API)
 js/f-tools.js         меню інструментів, розпізнавання намірів, роутер провайдерів
+js/f-memory.js        локальна памʼять чатів (IndexedDB), пошук і контекст
 js/f-code-engine.js   Coding і Agent: інструменти, перевірки, режими, глибина мислення, безпечні шляхи
 js/f-code-ui.js       панель агента, diff, режими Coding і вибір глибини Agent
 css/code.css          стилі агента й анімацій статусів
 docs/CODE_ENGINE.md   архітектура, безпека, обмеження, запуск
+docs/MEMORY.md        памʼять чатів: зберігання, пошук, приватність
 tests/code-engine/    набір реальних задач для оцінювання агента
 server/server.js      необов'язковий backend без залежностей (Node 18+)
 server/video/         серверний Video Provider Manager і Magic Hour provider
@@ -98,11 +101,12 @@ Magic Hour потребує власний акаунт і кредити; GLASS
 ## Обмеження
 
 - Шаблонний рушій Coding не є нейромережею і підтримує обмежений набір типів проєктів.
-- Дані (чати, проєкти) зберігаються лише в localStorage браузера.
+- Чати й проєкти зберігаються в localStorage; памʼять чатів — в IndexedDB на цьому пристрої. Вона не синхронізується між пристроями.
+- Пошук у памʼяті локальний і ключовий, без векторних embeddings. Він знаходить релевантні фрагменти за словами та свіжістю, а не «розуміє» весь сенс.
 
 ## English summary
 
-GLASSES AI is a static, installable (PWA) AI assistant UI with chat, image creation, image analysis and a coding mode with file cards, a code viewer and sandboxed live preview. Without a backend everything runs in a clearly labelled DEMO mode; with the optional zero-dependency `server/` it proxies to any OpenAI-compatible API. API keys stay on the server.
+GLASSES AI is a static, installable (PWA) AI assistant UI with chat, image creation, image analysis, local chat memory and a coding mode with file cards, a code viewer and sandboxed live preview. Without a backend everything runs in a clearly labelled DEMO mode; with the optional zero-dependency `server/` it proxies to any OpenAI-compatible API. API keys stay on the server.
 
 Licence: MIT.
 

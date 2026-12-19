@@ -83,6 +83,8 @@ The engine calls `POST /api/agent` on the configured backend and shows the model
 
 There is no automatic assumption that a model is free, and no invented tool-calling support: the agent protocol is plain JSON, which works with any chat-completions model the operator configures. Model choice stays in server environment variables (`CODE_MODEL`, `SMART_MODEL`, `CHAT_MODEL`).
 
+Model output is normalized before it is executed. The parser accepts the documented `{action:{tool,args}}` shape plus common alternatives: a top-level `tool`/`name`, an action name string, `function`/`arguments` wrappers, arguments encoded as a JSON string, code fences, surrounding prose, and one valid JSON object followed by extra text. Unknown tools are rejected. If no usable action is found, the engine retries with the invalid tail included and asks for a smaller action, then makes one final compact recovery request. Only after all three attempts fail does it stop with an honest error. It never turns prose into a fake `finish`.
+
 ## Enabling it
 
 1. Deploy the updated `server/` (Render or any Node 18+ host). The existing `/api/chat`, `/api/code`, image, vision, and video routes are unchanged.
@@ -110,6 +112,7 @@ Checked in a real browser against a mocked `/api/agent` response:
 - Agent tab with Deep depth: plan, batched file creation, self-review, checks, and finish, with the model reported by the backend.
 - Deep self-review that returns issues: the observation is fed back, a second review runs, and the result is accepted only after the bounded review count.
 - Agent tab without a backend returns the honest backend-required message and renders no fake activity.
+- Action parser: a top-level `tool` shape, an action string shape, fenced JSON with a second object after it, and a two-invalid-then-valid recovery sequence all completed without the invalid-action error.
 
 Not yet verified: a real model through a deployed backend, long projects near the limits, Python projects through the optional sandbox, and quality on the benchmark suite below. Those require a deployed server with a key.
 

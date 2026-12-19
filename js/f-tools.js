@@ -109,7 +109,8 @@ ProviderManager.register({
 const TOOLS = {
   image: { label: 'Create Image', icon: 'wand', ph: 'Опишіть зображення…' },
   vision: { label: 'Analyze Image', icon: 'eye', ph: 'Запитання про фото…' },
-  code: { label: 'Coding', icon: 'code', ph: 'Що створити?' }
+  code: { label: 'Coding', icon: 'code', ph: 'Що створити?' },
+  agent: { label: 'Agent', icon: 'bolt', ph: 'Опишіть великий проєкт або складне завдання…' }
 };
 const DEFAULT_PH = Composer.input.placeholder || 'Повідомлення…';
 const IMG_RE = /((створ|згенер|намал|зроб|генеру|make|create|generate|draw|render)[^\n]{0,40}(зображен|картинк|малюнок|малюнк|ілюстрац|арт\b|постер|аватар|обкладинк|image|picture|illustration|artwork|poster|wallpaper|\bphoto)|(намалюй|draw me|imagine)\b)/i;
@@ -150,10 +151,10 @@ const Tools = {
   renderQuick() {
     const q = $('#quickRow'), chat = Chats.active(), p = chat && chat.projectId && P.get(chat.projectId);
     q.replaceChildren();
-    if (!p || (this.cur && this.cur !== 'code')) { q.hidden = true; return; }
+    if (!p || (this.cur && this.cur !== 'code' && this.cur !== 'agent')) { q.hidden = true; return; }
     q.hidden = false;
     q.append(h('span', { class: 'qr-name' }, icon('folder', 'xs'), h('span', { text: p.name })));
-    const mk = (label, text, send) => h('button', { class: 'tb-pill', type: 'button', text: label, onclick: () => { if (State.ui.generating) return; if (send) { Chat.send(text, [], { x: { tool: 'code' } }); } else { Tools.set('code', { quiet: true }); Composer.setText(text); Composer.input.focus(); } } });
+    const mk = (label, text, send) => h('button', { class: 'tb-pill', type: 'button', text: label, onclick: () => { if (State.ui.generating) return; const tl = Tools.cur === 'agent' ? 'agent' : 'code'; if (send) { Chat.send(text, [], { x: { tool: tl } }); } else { Tools.set(tl, { quiet: true }); Composer.setText(text); Composer.input.focus(); } } });
     [['Change design', 'Зміни дизайн: зроби акцентний колір ', false], ['Fix bug', 'Виправ помилки в проєкті', true], ['Add feature', 'Додай ', false], ['Optimize', 'Оптимізуй код', true], ['Explain code', 'Поясни код', true], ['Continue', 'Продовж роботу над проєктом', true]].forEach(a => q.append(mk(...a)));
   }
 };
@@ -166,6 +167,7 @@ GL.hooks.plusMenu = () => {
     { icon: 'play', label: 'Video Studio', onClick: () => GL.VideoStudio && GL.VideoStudio.open() },
     { icon: 'eye', label: 'Analyze Image', active: Tools.cur === 'vision', onClick: () => { Tools.set('vision'); if (!State.ui.attachments.some(a => a.kind === 'image')) $('#fileImages').click(); } },
     { icon: 'code', label: 'Coding', active: Tools.cur === 'code', onClick: () => Tools.set(Tools.cur === 'code' ? null : 'code') },
+    { icon: 'bolt', label: 'Agent', active: Tools.cur === 'agent', onClick: () => Tools.set(Tools.cur === 'agent' ? null : 'agent') },
     'sep',
     { icon: 'upload', label: 'Upload File', onClick: () => $('#fileDocs').click() },
     { icon: 'camera', label: 'Camera', onClick: () => Camera.open() },
@@ -173,6 +175,7 @@ GL.hooks.plusMenu = () => {
   ], { up: true, align: 'left' });
 };
 $('#visionBtn').addEventListener('click', () => { Tools.set('vision'); if (!State.ui.attachments.some(a => a.kind === 'image')) $('#fileImages').click(); });
+if ($('#agentBtn')) $('#agentBtn').addEventListener('click', () => { Chat.newChat(); Tools.set('agent'); });
 GL.hooks.onAttach = () => {
   const hasImg = State.ui.attachments.some(a => a.kind === 'image');
   if (hasImg && !Tools.cur) Tools.set('vision', { auto: true });
@@ -252,10 +255,15 @@ const Code = {
     const wantsCreate = CG.CREATE_RE.test(text) && CG.CODE_NOUN_RE.test(text);
     const prevProjectId = chat.projectId || null;
 
+    const isAgent = !!(userMsg.x && userMsg.x.tool === 'agent');
+
     // ---- Code Engine agent (real multi-step tool loop) ----
     if (GL.hooks.codeAgent) {
-      const out = await GL.hooks.codeAgent(ctx, text, { wantsCreate: wantsCreate && !!proj });
+      const out = await GL.hooks.codeAgent(ctx, text, { wantsCreate: wantsCreate && !!proj, agent: isAgent });
       if (out) return out;
+    }
+    if (isAgent) {
+      return { text: 'Agent потребує підключеного AI backend із новим маршрутом `/api/agent`. Підключіть оновлений сервер у Settings → AI Backend або скористайтеся Coding для локального шаблонного режиму.' };
     }
 
     // ---- real AI backend (returns files in the same shape) ----
@@ -326,7 +334,7 @@ const Router = {
       return Img.chatGenerate(ctx, params);
     }
     if (tool === 'vision') return GL.Vision.analyze({ ...ctx, userMsg: last });
-    if (tool === 'code') return Code.reply(ctx, last);
+    if (tool === 'code' || tool === 'agent') return Code.reply(ctx, last);
     return ProviderManager.chat(ctx);
   },
   canStream(ctx) {

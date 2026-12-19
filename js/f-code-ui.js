@@ -22,6 +22,10 @@ const stateIcon = s => s === 'done' ? icon('check', 'xs') : s === 'error' ? icon
 function statLine(ag) {
   const n = (ag.changes || []).length;
   const parts = [];
+  if (ag.agent && ag.thinking) {
+    const th = Engine.thinking && Engine.thinking.defs[ag.thinking];
+    if (th) parts.push(th.label);
+  }
   if (ag.steps) parts.push(ag.steps + (ag.maxSteps ? '/' + ag.maxSteps : '') + ' steps');
   if (n) parts.push(n + ' file' + (n === 1 ? '' : 's'));
   if (ag.tests && ag.tests.ran) parts.push(ag.tests.failed ? ag.tests.failed + ' error' + (ag.tests.failed === 1 ? '' : 's') : 'checks passed');
@@ -130,7 +134,7 @@ function actionsNode(ag, view) {
 
 function agentNode(ag, view) {
   const head = h('div', { class: 'ag-head' },
-    h('span', { class: 'ag-mode m-' + (ag.mode || 'code') }, icon('code', 'xs'), h('span', { text: modeLabel(ag.mode) + ' mode' })),
+    h('span', { class: 'ag-mode m-' + (ag.mode || 'code') }, icon(ag.agent ? 'bolt' : 'code', 'xs'), h('span', { text: ag.agent ? 'Agent' : modeLabel(ag.mode) + ' mode' })),
     h('span', { class: 'ag-status s-' + (ag.status || 'running') }, h('span', { class: 'ag-dot' }), h('span', { text: statusText(ag) })),
     ag.model ? h('span', { class: 'ag-model', title: 'Model reported by the backend', text: ag.model }) : null);
   const box = h('div', { class: 'agent-block ' + (ag.status || 'running') }, head);
@@ -168,26 +172,45 @@ function modeBar() {
   const bar = h('div', { class: 'ag-toolbar' }, group);
   const live = !!(GL.Backend && GL.Backend.url && GL.Backend.ready && GL.Backend.ready('chat'));
   bar.append(h('span', { class: 'tb-hint ag-hint', text: live ? 'Agent ready · ' + ((GL.Backend.models && GL.Backend.models.code) || 'backend model') : 'Local template engine — connect AI Backend for the agent' }));
-  if (live && cur === 'auto') {
-    const on = Engine.modes.autoApply();
-    bar.append(h('button', {
-      class: 'tb-pill ag-auto' + (on ? ' on' : ''), type: 'button', 'aria-pressed': String(on),
-      'aria-label': on ? 'Auto-apply on' : 'Auto-apply off',
-      html: '<span class="ag-auto-full">' + (on ? 'Auto-apply on' : 'Auto-apply off') + '</span><span class="ag-auto-short">Auto ' + (on ? 'on' : 'off') + '</span>',
-      title: 'Apply changes without review when all checks pass',
-      onclick: () => { Storage.set('codeAutoApply', !on); GL.Tools.render(); }
-    }));
-  }
+  if (live && cur === 'auto') bar.append(autoBtn());
+  return bar;
+}
+function autoBtn() {
+  const on = Engine.modes.autoApply();
+  return h('button', {
+    class: 'tb-pill ag-auto' + (on ? ' on' : ''), type: 'button', 'aria-pressed': String(on),
+    'aria-label': on ? 'Auto-apply on' : 'Auto-apply off',
+    title: 'Apply changes without review when all checks pass',
+    onclick: () => { Storage.set('codeAutoApply', !on); GL.Tools.render(); }
+  },
+    h('span', { class: 'ag-auto-full', text: on ? 'Auto-apply on' : 'Auto-apply off' }),
+    h('span', { class: 'ag-auto-short', text: 'Auto ' + (on ? 'on' : 'off') }));
+}
+/* Agent tab: autonomous run with a real thinking-depth choice. */
+function thinkBar() {
+  const cur = Engine.thinking.get();
+  const group = h('div', { class: 'tb-seg ag-modes', role: 'radiogroup', 'aria-label': 'Agent thinking depth' },
+    Object.keys(Engine.thinking.defs).map(m => h('button', {
+      class: 'tb-pill' + (cur === m ? ' on' : ''), type: 'button', role: 'radio', 'aria-checked': String(cur === m),
+      title: Engine.thinking.defs[m].hint, text: Engine.thinking.defs[m].label,
+      onclick: () => { Engine.thinking.set(m); GL.Tools.render(); Toast.show(Engine.thinking.defs[m].label + ': ' + Engine.thinking.defs[m].hint); }
+    })));
+  const bar = h('div', { class: 'ag-toolbar' }, group);
+  const live = !!(GL.Backend && GL.Backend.url && GL.Backend.ready && GL.Backend.ready('chat'));
+  const prof = Engine.thinking.profile(cur);
+  bar.append(h('span', { class: 'tb-hint ag-hint', text: live ? 'Up to ' + prof.steps + ' steps' + (prof.review ? ' · self-review' : '') : 'Agent needs an AI backend' }));
+  if (live) bar.append(autoBtn());
   return bar;
 }
 const origRender = GL.Tools.render.bind(GL.Tools);
 GL.Tools.render = function () {
   origRender();
-  if (GL.Tools.cur !== 'code') return;
+  const t = GL.Tools.cur;
+  if (t !== 'code' && t !== 'agent') return;
   const bar = GL.$('#toolBar');
   if (!bar || bar.hidden) return;
   bar.querySelectorAll('.tb-hint').forEach(n => n.remove());
-  bar.append(modeBar());
+  bar.append(t === 'agent' ? thinkBar() : modeBar());
 };
 
 document.documentElement.dataset.codeMode = Engine.modes.get();

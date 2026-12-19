@@ -241,7 +241,8 @@ const Settings = (() => {
     theme: 'system', glass: !lowEnd, smooth: true,
     reduceMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     density: 'comfortable', enterToSend: true, timestamps: false, autoScroll: true, codeFormat: true,
-    voiceInput: true, readAloud: true, voiceSpeed: 1, voiceLang: 'auto', sidebarOpen: true, memoryEnabled: true
+    voiceInput: true, readAloud: true, voiceSpeed: 1, voiceLang: 'auto', sidebarOpen: true, memoryEnabled: true,
+    agentNotify: true
   };
   let data = Object.assign({}, defaults, Storage.get('settings', {}));
   function applyOne(k) {
@@ -260,7 +261,10 @@ const Settings = (() => {
   }
   return {
     get: k => data[k],
-    set(k, v) { data[k] = v; Storage.set('settings', data); applyOne(k); this.syncUI(); },
+    set(k, v) {
+      data[k] = v; Storage.set('settings', data); applyOne(k); this.syncUI();
+      if (k === 'agentNotify' && v && GL.AgentRuntime) { try { GL.AgentRuntime.prepareNotifications(); } catch (e) {} }
+    },
     applyAll() { Object.keys(defaults).forEach(applyOne); },
     reset() { data = Object.assign({}, defaults); Storage.set('settings', data); this.applyAll(); this.syncUI(); },
     syncUI() {
@@ -1178,6 +1182,9 @@ const Chat = {
     Thread.scrollToBottom(true);
     Sidebar.render(); Store.saveSoon();
     if (GL.hooks.afterUserMessage) { try { GL.hooks.afterUserMessage(chat, msg); } catch (e) {} }
+    if (opts.x && opts.x.tool === 'agent' && GL.AgentRuntime && GL.CodeEngine && GL.CodeEngine.enabled()) {
+      try { GL.AgentRuntime.prepareNotifications(); } catch (e) {}
+    }
     this.generate(chat);
   },
   async generate(chat, opts = {}) {
@@ -1589,7 +1596,8 @@ const SETTINGS_SCHEMA = [
     { type: 'switch', key: 'enterToSend', label: 'Enter to Send', desc: 'Off: Enter adds a new line, Ctrl/Cmd+Enter sends.' },
     { type: 'switch', key: 'timestamps', label: 'Show Timestamps', desc: 'Display the time next to each message.' },
     { type: 'switch', key: 'autoScroll', label: 'Auto Scroll', desc: 'Follow new text as it appears.' },
-    { type: 'switch', key: 'codeFormat', label: 'Code Formatting', desc: 'Styled code blocks with a copy button.' } ] },
+    { type: 'switch', key: 'codeFormat', label: 'Code Formatting', desc: 'Styled code blocks with a copy button.' },
+    { type: 'switch', key: 'agentNotify', label: 'Completion Notifications', desc: 'Notify you when a coding run finishes while GLASSES is in the background. The browser asks for permission first.' } ] },
   { id: 'voice', title: 'Voice', rows: [
     { type: 'switch', key: 'voiceInput', label: 'Voice Input', desc: 'Dictate messages with the microphone.' },
     { type: 'switch', key: 'readAloud', label: 'Read Aloud', desc: 'Let GLASSES read replies out loud.' },

@@ -113,11 +113,10 @@
         tx.oncomplete = resolve;
         tx.onerror = () => reject(tx.error);
       });
-    } catch (e) {
-      const set = new Set(drop);
-      fallback = fb().filter(r => !set.has(r.id));
-      saveFb();
-    }
+    } catch (e) {}
+    const set = new Set(drop);
+    const next = fb().filter(r => !set.has(r.id));
+    if (next.length !== fb().length) { fallback = next; saveFb(); }
     return drop.length;
   }
 

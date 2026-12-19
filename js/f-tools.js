@@ -29,6 +29,7 @@ const Backend = GL.Backend = {
     const txt = { none: 'Not connected — running in DEMO mode', checking: 'Checking…', error: 'Unreachable — running in DEMO mode', ok: 'Connected · chat ' + (c.chat ? 'on' : 'off') + ' · images ' + (c.image ? 'on' : 'off') + ' · vision ' + (c.vision ? 'on' : 'off') + ' · video ' + (c.video ? 'on' : 'off') }[this.status];
     el.textContent = txt; el.dataset.s = this.status;
     document.documentElement.dataset.backend = this.status;
+    document.dispatchEvent(new CustomEvent('glasses:backend', { detail: { status: this.status, caps: this.caps || {} } }));
   }
 };
 async function backendPost(path, body, signal) {

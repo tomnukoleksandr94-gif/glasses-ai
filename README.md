@@ -79,3 +79,9 @@ python3 -m http.server 8000     # потім відкрити http://localhost:8
 GLASSES AI is a static, installable (PWA) AI assistant UI with chat, image creation, image analysis and a coding mode with file cards, a code viewer and sandboxed live preview. Without a backend everything runs in a clearly labelled DEMO mode; with the optional zero-dependency `server/` it proxies to any OpenAI-compatible API. API keys stay on the server.
 
 Licence: MIT.
+
+## Якість коду / Code quality
+
+Коли підключений backend, режим Coding працює через `/api/code`: детальний системний промпт, випадковий дизайн-напрямок для кожного запиту (щоб сайти не були однотипними), перевірка результату (синтаксис JS, валідність JSON, повнота HTML, відсутність заглушок) і до двох автоматичних виправлень. Модель можна змінити змінною `CODE_MODEL` (за замовчуванням `CHAT_MODEL`; для сильнішого коду спробуйте `gemini-3.5-flash`, коли він доступний).
+
+With a backend connected, Coding mode uses a strict system prompt, a random design direction per request, validation and up to two repair rounds. Override the model with `CODE_MODEL`.

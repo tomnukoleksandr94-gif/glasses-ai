@@ -11,6 +11,7 @@ const KEY = process.env.OPENAI_API_KEY || '';
 const BASE = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
 const IS_GEMINI = /googleapis\.com/.test(BASE);
 const CHAT_MODEL = process.env.CHAT_MODEL || (IS_GEMINI ? 'gemini-3.5-flash-lite' : 'gpt-4o-mini');
+const CODE_MODEL = process.env.CODE_MODEL || CHAT_MODEL;
 const VISION_MODEL = process.env.VISION_MODEL || CHAT_MODEL;
 const IMAGE_MODEL = process.env.IMAGE_MODEL || 'gpt-image-1';
 const ENABLE_IMAGE = process.env.ENABLE_IMAGE !== '0';
@@ -22,7 +23,22 @@ const MAX_BODY = 12 * 1024 * 1024;
 const RATE = +process.env.RATE_PER_MIN || 30;
 
 const SYS_CHAT = 'You are GLASSES, a concise, helpful assistant. Reply in the user\'s language (default Ukrainian). Never use emojis.';
-const SYS_CODE = 'You are GLASSES Coding. Produce complete, working, dependency-free code. Respond ONLY with a JSON object: {"message": string (short summary in the user\'s language), "name": string (kebab-case project name), "title": string, "description": string, "files": [{"name": string, "content": string}]}. If existing files are provided, return the full updated content of every changed file. Never use emojis in UI.';
+const vm = require('vm');
+const DIRECTIONS = ['editorial: large serif display type, asymmetric grid, generous whitespace, one bold accent colour', 'swiss/brutalist: strict grid, heavy sans-serif, high contrast, visible borders, raw confident layout', 'dark premium: deep neutral background, subtle gradients, glass panels, fine 1px borders, restrained accent', 'warm organic: earthy palette, rounded shapes, soft shadows, hand-crafted feel, playful micro-interactions', 'retro-futurism: monospace type, scanlines or grid, neon accent on dark, terminal-like details', 'bright playful: saturated colour blocks, chunky rounded type, bouncy animations', 'minimal monochrome: black and white, thin type, precise spacing, one surprising interaction', 'magazine/bento: bento-grid cards of varied sizes, mixed typography, image-free but richly composed with CSS/SVG art'];
+const SYS_CODE = () => `You are GLASSES Coding, a senior engineer and product designer. You write complete, production-quality, original code. Never output generic templates or placeholder content.
+
+Process: first think in the "plan" field, then write the files.
+Rules:
+1. Make real, working functionality: state, edge cases, keyboard and touch support, persistence in localStorage where it makes sense. No TODO comments, no stubs, no "lorem ipsum". Invent specific, believable content in the user's language.
+2. Be original. Do NOT default to a hero + three feature cards + footer layout, and do not reuse the same structure between requests. Choose a concept that fits the request and a distinctive layout. Design direction for this request: ${DIRECTIONS[Math.floor(Math.random() * DIRECTIONS.length)]} (adapt it if the request clearly demands another style).
+3. Web projects: semantic HTML5, CSS variables, responsive from 360px, prefers-reduced-motion, visible focus states, AA contrast, light/dark where natural. Split into index.html, style.css, script.js unless a single file is clearly better. No external dependencies, no CDN scripts, no emojis; draw icons and art with inline SVG or CSS. System font stacks only.
+4. Games: requestAnimationFrame loop, delta-time, clear game states (menu, playing, paused, game over), score persistence, keyboard plus touch controls, scalable canvas, no memory leaks.
+5. Python: Python 3.10+, standard library only unless asked, type hints, functions with docstrings, argparse or interactive loop, error handling, a main guard; include a short README.md with run instructions.
+6. Other languages and Telegram Mini Apps: follow best practice of that platform and include run instructions.
+7. If existing project files are given, modify them precisely: return the FULL updated content of every changed file and keep unrelated parts intact. Do not rewrite from scratch unless asked.
+8. Code must be syntactically valid. Re-read it mentally before answering.
+
+Respond ONLY with one JSON object, no markdown fences: {"plan": string (concept, audience, design direction, features, file list; max 120 words), "message": string (2-4 sentences for the user in the user's language: what you built, key features, how to run or open it), "name": string (kebab-case), "title": string, "description": string (one sentence), "files": [{"name": string, "content": string}]}`;
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.zip': 'application/zip' };
 
@@ -46,14 +62,36 @@ function readBody(req) {
     req.on('error', reject);
   });
 }
-async function upstream(pathname, body) {
-  const r = await fetch(BASE + pathname, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY }, body: JSON.stringify(body) });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error((j.error && j.error.message) || 'Upstream error ' + r.status), { code: 502 });
-  return j;
+async function upstream(pathname, body, timeout = 120000) {
+  let last;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await fetch(BASE + pathname, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout) });
+      const j = await r.json().catch(() => ({}));
+      const e = Array.isArray(j) ? j[0] : j;
+      if (r.ok) return j;
+      last = Object.assign(new Error((e && e.error && e.error.message) || 'Upstream error ' + r.status), { code: 502 });
+      if (![429, 500, 503].includes(r.status)) throw last;
+    } catch (e) { last = e.code ? e : Object.assign(new Error('Upstream timeout or network error'), { code: 504 }); if (last.code === 502 && !/demand|quota|Upstream error/.test(last.message) && i) throw last; }
+    await new Promise(r => setTimeout(r, 1500 * (i + 1)));
+  }
+  throw last;
 }
 const clean = msgs => (Array.isArray(msgs) ? msgs : []).slice(-30).map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '').slice(0, 20000) })).filter(m => m.content);
 
+function lint(out) {
+  const p = [];
+  if (!Array.isArray(out.files) || !out.files.length) return ['"files" must be a non-empty array'];
+  for (const f of out.files) {
+    if (!f || typeof f.name !== 'string' || typeof f.content !== 'string' || !f.content.trim()) { p.push('A file is missing name or content'); continue; }
+    if (/\.(m?js)$/i.test(f.name)) { try { new vm.Script(f.content, { filename: f.name }); } catch (e) { if (!/import|export|await/.test(e.message)) p.push(f.name + ': JavaScript syntax error: ' + e.message); } }
+    if (/\.json$/i.test(f.name)) { try { JSON.parse(f.content); } catch (e) { p.push(f.name + ': invalid JSON'); } }
+    if (/\.html?$/i.test(f.name) && !/<html|<body|<!doctype/i.test(f.content)) p.push(f.name + ': not a complete HTML document');
+    if (/TODO|lorem ipsum/i.test(f.content)) p.push(f.name + ': contains TODO or lorem ipsum placeholder text');
+    if (f.content.length < 40) p.push(f.name + ': suspiciously short');
+  }
+  return p;
+}
 const routes = {
   async 'POST /api/chat'(b) {
     const j = await upstream('/chat/completions', { model: CHAT_MODEL, messages: [{ role: 'system', content: SYS_CHAT }, ...clean(b.messages)] });
@@ -61,8 +99,24 @@ const routes = {
   },
   async 'POST /api/code'(b) {
     const ctx = Array.isArray(b.files) && b.files.length ? '\n\nCurrent project files:\n' + b.files.slice(0, 20).map(f => '--- ' + f.name + ' ---\n' + String(f.content || '').slice(0, 60000)).join('\n') : '';
-    const j = await upstream('/chat/completions', { model: CHAT_MODEL, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: SYS_CODE + ctx }, ...clean(b.messages)] });
-    let out; try { out = JSON.parse(j.choices[0].message.content); } catch (e) { return { message: j.choices[0].message.content, files: [] }; }
+    const msgs = [{ role: 'system', content: SYS_CODE() + ctx }, ...clean(b.messages)];
+    const ask = async m => {
+      let j, err;
+      for (const model of [...new Set([CODE_MODEL, CHAT_MODEL])]) {
+        try { j = await upstream('/chat/completions', { model, response_format: { type: 'json_object' }, max_tokens: 16000, temperature: 0.9, messages: m }, 150000); break; } catch (e) { err = e; }
+      }
+      if (!j) throw err;
+      const txt = j.choices[0].message.content || '';
+      try { return { txt, out: JSON.parse(txt.replace(/^```(?:json)?\s*|\s*```$/g, '')) }; } catch (e) { return { txt, out: null }; }
+    };
+    let { txt, out } = await ask(msgs);
+    let problems = out ? lint(out) : ['The reply was not valid JSON matching the required schema'];
+    for (let attempt = 0; attempt < 2 && problems.length; attempt++) {
+      ({ txt, out } = await ask([...msgs, { role: 'assistant', content: txt }, { role: 'user', content: 'Fix these problems and return the complete JSON object again:\n- ' + problems.join('\n- ') }]));
+      problems = out ? lint(out) : ['The reply was not valid JSON matching the required schema'];
+    }
+    if (!out) return { message: txt, files: [] };
+    if (out.plan) delete out.plan;
     return out;
   },
   async 'POST /api/vision'(b) {

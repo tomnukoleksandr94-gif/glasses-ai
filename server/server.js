@@ -5,6 +5,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const Video = require('./video/manager');
 
 const PORT = +process.env.PORT || 8787;
 const KEY = process.env.OPENAI_API_KEY || '';
@@ -237,7 +238,25 @@ http.createServer(async (req, res) => {
   cors(req, res);
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   const url = new URL(req.url, 'http://x');
-  if (url.pathname === '/api/health') return send(res, 200, { ok: true, chat: !!KEY, stream: !!KEY, vision: !!KEY, image: ENABLE_IMAGE && (IMAGE_PROVIDER === 'pollinations' || !!KEY), models: { chat: SMART_MODEL, fast: FAST_MODEL, code: CODE_MODEL, vision: VISION_MODEL }, version: '2.0.0' });
+  if (url.pathname === '/api/health') return send(res, 200, { ok: true, chat: !!KEY, stream: !!KEY, vision: !!KEY, image: ENABLE_IMAGE && (IMAGE_PROVIDER === 'pollinations' || !!KEY), video: Video.configured(), videoProvider: Video.configured() ? 'magichour' : null, models: { chat: SMART_MODEL, fast: FAST_MODEL, code: CODE_MODEL, vision: VISION_MODEL }, version: '2.1.0' });
+  if (url.pathname.startsWith('/api/video/')) {
+    if (limited(req.socket.remoteAddress || 'x')) return send(res, 429, { error: 'Too many requests, try again in a minute.' });
+    try {
+      if (req.method === 'GET' && url.pathname === '/api/video/capabilities') return send(res, 200, Video.capabilities());
+      if (req.method === 'GET' && url.pathname === '/api/video/account') return send(res, 200, await Video.account());
+      const sm = req.method === 'GET' && /^\/api\/video\/status\/[^/]+$/.exec(url.pathname);
+      if (sm) return send(res, 200, await Video.status(decodeURIComponent(url.pathname.slice('/api/video/status/'.length))));
+      if (req.method === 'POST' && url.pathname === '/api/video/estimate') return send(res, 200, await Video.estimate(await readBody(req)));
+      if (req.method === 'POST' && (url.pathname === '/api/video/generate' || url.pathname === '/api/video/image-to-video')) {
+        const body = await readBody(req);
+        return send(res, 200, await Video.create({ ...body, mode: url.pathname === '/api/video/image-to-video' ? 'image' : 'text' }));
+      }
+      return send(res, 404, { error: 'Not found' });
+    } catch (e) {
+      console.error('Video: ' + e.message);
+      return send(res, e.code || 500, { error: e.message });
+    }
+  }
   const handler = routes[req.method + ' ' + url.pathname];
   const streamRoute = req.method === 'POST' && url.pathname === '/api/chat/stream';
   if (url.pathname.startsWith('/api/')) {

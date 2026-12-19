@@ -18,7 +18,7 @@ const Backend = GL.Backend = {
     try {
       const r = await fetch(base + '/api/health', { cache: 'no-store', signal: AbortSignal.timeout ? AbortSignal.timeout(6000) : undefined });
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json(); this.caps = { chat: !!j.chat, stream: !!j.stream, image: !!j.image, vision: !!j.vision }; this.models = j.models || null; this.status = 'ok';
+      const j = await r.json(); this.caps = { chat: !!j.chat, stream: !!j.stream, image: !!j.image, vision: !!j.vision, video: !!j.video }; this.models = j.models || null; this.status = 'ok';
       if (!silent) Toast.show('Backend connected');
     } catch (e) { this.status = 'error'; if (!silent) Toast.show('Could not reach the backend'); }
     this.sync(); return this.status === 'ok';
@@ -26,7 +26,7 @@ const Backend = GL.Backend = {
   sync() {
     const el = $('#beStatus'); if (!el) return;
     const c = this.caps || {};
-    const txt = { none: 'Not connected — running in DEMO mode', checking: 'Checking…', error: 'Unreachable — running in DEMO mode', ok: 'Connected · chat ' + (c.chat ? 'on' : 'off') + ' · images ' + (c.image ? 'on' : 'off') + ' · vision ' + (c.vision ? 'on' : 'off') }[this.status];
+    const txt = { none: 'Not connected — running in DEMO mode', checking: 'Checking…', error: 'Unreachable — running in DEMO mode', ok: 'Connected · chat ' + (c.chat ? 'on' : 'off') + ' · images ' + (c.image ? 'on' : 'off') + ' · vision ' + (c.vision ? 'on' : 'off') + ' · video ' + (c.video ? 'on' : 'off') }[this.status];
     el.textContent = txt; el.dataset.s = this.status;
     document.documentElement.dataset.backend = this.status;
   }
@@ -163,6 +163,7 @@ GL.Tools = Tools;
 GL.hooks.plusMenu = () => {
   Menu.open(Composer.plusBtn, [
     { icon: 'wand', label: 'Create Image', active: Tools.cur === 'image', onClick: () => Tools.set(Tools.cur === 'image' ? null : 'image') },
+    { icon: 'play', label: 'Video Studio', onClick: () => GL.VideoStudio && GL.VideoStudio.open() },
     { icon: 'eye', label: 'Analyze Image', active: Tools.cur === 'vision', onClick: () => { Tools.set('vision'); if (!State.ui.attachments.some(a => a.kind === 'image')) $('#fileImages').click(); } },
     { icon: 'code', label: 'Coding', active: Tools.cur === 'code', onClick: () => Tools.set(Tools.cur === 'code' ? null : 'code') },
     'sep',
@@ -374,5 +375,5 @@ GL.SETTINGS_SCHEMA && GL.SETTINGS_SCHEMA.forEach(s => { if (s.id === 'about') s.
 /* PWA service worker */
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
 
-GL.hooks.afterInit = () => { Backend.load(); Backend.sync(); if (Backend.url) Backend.check(true); else if (/^https?:$/.test(location.protocol) && !/github\.io$/.test(location.hostname)) { fetch('/api/health', { cache: 'no-store' }).then(r => r.ok ? r.json() : Promise.reject()).then(j => { if (j && typeof j.chat !== 'undefined') { Backend.url = location.origin; Backend.caps = { chat: !!j.chat, stream: !!j.stream, image: !!j.image, vision: !!j.vision }; Backend.models = j.models || null; Backend.status = 'ok'; Backend.sync(); } }).catch(() => {}); } Tools.render(); if (isStandalone()) { const b = $('#installBtn'); if (b) b.hidden = true; } };
+GL.hooks.afterInit = () => { Backend.load(); Backend.sync(); if (Backend.url) Backend.check(true); else if (/^https?:$/.test(location.protocol) && !/github\.io$/.test(location.hostname)) { fetch('/api/health', { cache: 'no-store' }).then(r => r.ok ? r.json() : Promise.reject()).then(j => { if (j && typeof j.chat !== 'undefined') { Backend.url = location.origin; Backend.caps = { chat: !!j.chat, stream: !!j.stream, image: !!j.image, vision: !!j.vision, video: !!j.video }; Backend.models = j.models || null; Backend.status = 'ok'; Backend.sync(); } }).catch(() => {}); } Tools.render(); if (isStandalone()) { const b = $('#installBtn'); if (b) b.hidden = true; } };
 })();

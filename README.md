@@ -11,6 +11,7 @@
 | Чат | Локальні демо-відповіді за правилами | Реальна модель через OpenAI-сумісний API, streaming через SSE з fallback на звичайний JSON |
 | Create Image | Позначений водяним знаком DEMO плейсхолдер, не результат ШІ | Реальна генерація через `/api/image` |
 | Analyze Image | Лише реально виміряні дані: розмір, формат, палітра, яскравість; OCR (Tesseract.js, у браузері) за запитом «прочитай текст» | Опис і аналіз через `/api/vision` |
+| Video Studio | Недоступний: жодного GIF, слайдшоу чи статичного зображення замість відео | Реальні async-задачі Magic Hour; увімкнення явно через backend env, лише 480p free-plan моделі |
 | Coding | Детермінований шаблонний рушій (сайти, ігри, Telegram Mini App, Python, JS-модулі) і локальні правки (колір, секції, оптимізація, пояснення) | Код від моделі через `/api/code` у тому самому форматі файлів |
 
 Спільне для всіх режимів: картки файлів і проєктів (Open, Preview, Download, Share), повноекранний редактор із підсвічуванням, номерами рядків і пошуком, live preview в ізольованому `sandbox` iframe (Desktop/Mobile, Refresh, Fullscreen), завантаження .zip, Web Share API з файлами, теми Light/Dark/Glass, мобільна адаптація.
@@ -28,9 +29,11 @@ js/f-util.js          підсвічування коду, ZIP, Share, lightbox
 js/f-projects.js      сховище проєктів і шаблонний генератор коду
 js/f-viewer.js        картки файлів, редактор, live preview
 js/f-image.js         генерація зображень і Image Studio
+js/f-video.js         Video Studio і клієнтський Video Provider Manager
 js/f-vision.js        аналіз зображень (локальні виміри, OCR, Vision API)
 js/f-tools.js         меню інструментів, розпізнавання намірів, роутер провайдерів
 server/server.js      необов'язковий backend без залежностей (Node 18+)
+server/video/         серверний Video Provider Manager і Magic Hour provider
 sw.js, manifest.webmanifest, icons/   PWA
 ```
 
@@ -46,16 +49,29 @@ python3 -m http.server 8000     # потім відкрити http://localhost:8
 
 1. Розгорніть `server/` на будь-якому Node-хостингу (Render, Railway, Fly.io, VPS). Є `Dockerfile` і `render.yaml`.
 2. Задайте змінну середовища `OPENAI_API_KEY` (за потреби `OPENAI_BASE_URL`, `CHAT_MODEL`, `FAST_MODEL`, `SMART_MODEL`, `CODE_MODEL`, `VISION_MODEL`, `IMAGE_MODEL`, `ALLOWED_ORIGINS`; див. `server/.env.example`).
-3. У застосунку: Settings, AI Backend, вставте URL сервера і натисніть Save & test. Статус покаже, які можливості доступні.
+3. Для Video Studio додатково задайте `MAGIC_HOUR_API_KEY` і `ENABLE_VIDEO=1`. Без обох змінних відео-маршрути вимкнені, а студія чесно показує причину. Ключ залишається тільки на сервері.
+4. У застосунку: Settings, AI Backend, вставте URL сервера і натисніть Save & test. Статус покаже, які можливості доступні.
 
 Контракт API:
 
-- `GET /api/health` повертає `{ chat, stream, image, vision, models }`
+- `GET /api/health` повертає `{ chat, stream, image, vision, video, videoProvider, models }`
 - `POST /api/chat` приймає `{ messages, mode }` і повертає `{ text, model }`; `mode` — `fast` або `smart`
 - `POST /api/chat/stream` приймає `{ messages, mode }` і віддає SSE-події `{ text }`, потім `{ done, model, text }` або `{ error }`
 - `POST /api/code` приймає `{ messages, files }` і повертає `{ message, name, title, description, files: [{ name, content }] }`
 - `POST /api/vision` приймає `{ question, images: [{ type, data }] }` і повертає `{ text }`
 - `POST /api/image` приймає `{ prompt, style, ratio, seed }` і повертає `{ image }` (data URL або URL)
+- `GET /api/video/capabilities` повертає доступність провайдера, підтримувані режими, моделі, тривалості, aspect ratio, audio і resolution; навіть без ключа відповідає `200` з `configured:false`
+- `GET /api/video/account` повертає tier і credits підключеного акаунта провайдера без секретів
+- `POST /api/video/estimate` приймає параметри відео й повертає `{ credits }` без списання кредитів
+- `POST /api/video/generate` приймає text-to-video параметри та `maxCredits`, створює async-задачу й повертає її `id`
+- `POST /api/video/image-to-video` приймає ті самі параметри з `image` (PNG/JPEG/WebP data URL) і створює async-задачу
+- `GET /api/video/status/:id` повертає статус, помилку або `downloads` завершеної задачі; жоден запит не тримається відкритим на весь час рендеру
+
+### Video Studio
+
+Студія відкривається з меню «+» → Video Studio. Вона показує тільки параметри активної моделі й не пропонує paid-моделі або вищу роздільність. Кнопка Generate спочатку перевіряє орієнтовну вартість, потім показує явне підтвердження з кількістю кредитів; без підтвердження запит на генерацію не надсилається. Після створення задачі застосунок опитує статус короткими запитами. Якщо провайдер не підключений, студія не показує жодного фальшивого відео.
+
+Magic Hour потребує власний акаунт і кредити; GLASSES не купує кредити, не змінює billing settings і не приховує витрати. У безкоштовному API-режимі доступні лише перевірені free-plan моделі на 480p: `ltx-2.5`, `minimax-h3`, `wan-2.2`. Актуальні тарифи й доступність слід перевіряти в документації Magic Hour; наявність ключа не означає наявність кредитів.
 
 Локально: `OPENAI_API_KEY=... node server/server.js` роздає і сайт, і API на одному порту.
 

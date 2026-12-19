@@ -8,7 +8,7 @@
 
 | Функція | Без backend (DEMO) | З backend (`server/`) |
 |---|---|---|
-| Чат | Локальні демо-відповіді за правилами | Реальна модель через OpenAI-сумісний API |
+| Чат | Локальні демо-відповіді за правилами | Реальна модель через OpenAI-сумісний API, streaming через SSE з fallback на звичайний JSON |
 | Create Image | Позначений водяним знаком DEMO плейсхолдер, не результат ШІ | Реальна генерація через `/api/image` |
 | Analyze Image | Лише реально виміряні дані: розмір, формат, палітра, яскравість; OCR (Tesseract.js, у браузері) за запитом «прочитай текст» | Опис і аналіз через `/api/vision` |
 | Coding | Детермінований шаблонний рушій (сайти, ігри, Telegram Mini App, Python, JS-модулі) і локальні правки (колір, секції, оптимізація, пояснення) | Код від моделі через `/api/code` у тому самому форматі файлів |
@@ -45,13 +45,14 @@ python3 -m http.server 8000     # потім відкрити http://localhost:8
 Ключі API ніколи не кладуться у фронтенд чи репозиторій.
 
 1. Розгорніть `server/` на будь-якому Node-хостингу (Render, Railway, Fly.io, VPS). Є `Dockerfile` і `render.yaml`.
-2. Задайте змінну середовища `OPENAI_API_KEY` (за потреби `OPENAI_BASE_URL`, `CHAT_MODEL`, `VISION_MODEL`, `IMAGE_MODEL`, `ALLOWED_ORIGINS`; див. `server/.env.example`).
+2. Задайте змінну середовища `OPENAI_API_KEY` (за потреби `OPENAI_BASE_URL`, `CHAT_MODEL`, `FAST_MODEL`, `SMART_MODEL`, `CODE_MODEL`, `VISION_MODEL`, `IMAGE_MODEL`, `ALLOWED_ORIGINS`; див. `server/.env.example`).
 3. У застосунку: Settings, AI Backend, вставте URL сервера і натисніть Save & test. Статус покаже, які можливості доступні.
 
 Контракт API:
 
-- `GET /api/health` повертає `{ chat, image, vision }`
-- `POST /api/chat` приймає `{ messages }` і повертає `{ text }`
+- `GET /api/health` повертає `{ chat, stream, image, vision, models }`
+- `POST /api/chat` приймає `{ messages, mode }` і повертає `{ text, model }`; `mode` — `fast` або `smart`
+- `POST /api/chat/stream` приймає `{ messages, mode }` і віддає SSE-події `{ text }`, потім `{ done, model, text }` або `{ error }`
 - `POST /api/code` приймає `{ messages, files }` і повертає `{ message, name, title, description, files: [{ name, content }] }`
 - `POST /api/vision` приймає `{ question, images: [{ type, data }] }` і повертає `{ text }`
 - `POST /api/image` приймає `{ prompt, style, ratio, seed }` і повертає `{ image }` (data URL або URL)

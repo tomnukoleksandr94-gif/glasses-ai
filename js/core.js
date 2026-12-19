@@ -1180,12 +1180,33 @@ const Chat = {
       const history = chat.messages.slice(0, idx);
       const thinkMs = 650 + Math.random() * 700;
       const ctx = { messages: history, signal: ctrl.signal, avoid: opts.avoid, chat, ai, view };
-      const [res] = await Promise.all([Provider.current.reply(ctx), sleep(thinkMs, ctrl.signal)]);
-      if (ctrl.signal.aborted) throw abortErr();
-      if (res.x) { ai.x = Object.assign(ai.x || {}, res.x); }
-      view.el.removeAttribute('data-xbusy');
-      view.setState('generating');
-      await Typewriter.run(res.text, partial => { ai.text = partial; view.setText(partial); Thread.autoScroll(); }, ctrl.signal);
+      let res, streamed = false;
+      if (Provider.current.canStream && Provider.current.canStream(ctx)) {
+        try {
+          res = await Provider.current.stream(ctx, delta => {
+            if (ctrl.signal.aborted) return;
+            if (!ai.text) view.setState('generating');
+            ai.text += delta; view.setText(ai.text); Thread.autoScroll();
+          });
+          streamed = true;
+        } catch (streamErr) {
+          if (streamErr && streamErr.name === 'AbortError') throw streamErr;
+          // If nothing arrived, use the normal JSON contract; old backends do not expose SSE yet.
+          if (ai.text) throw streamErr;
+        }
+      }
+      if (!streamed) {
+        [res] = await Promise.all([Provider.current.reply(ctx), sleep(thinkMs, ctrl.signal)]);
+        if (ctrl.signal.aborted) throw abortErr();
+        if (res.x) { ai.x = Object.assign(ai.x || {}, res.x); }
+        view.el.removeAttribute('data-xbusy');
+        view.setState('generating');
+        await Typewriter.run(res.text, partial => { ai.text = partial; view.setText(partial); Thread.autoScroll(); }, ctrl.signal);
+      } else {
+        if (ctrl.signal.aborted) throw abortErr();
+        view.el.removeAttribute('data-xbusy');
+        if (res && typeof res.text === 'string' && res.text !== ai.text) { ai.text = res.text; view.setText(ai.text); }
+      }
       view.setState('done'); view.refreshX();
     } catch (err) {
       view.el.removeAttribute('data-xbusy');

@@ -7,18 +7,18 @@ const CFG = window.GLASSES_CONFIG || {};
 
 /* ═══════════ Backend connection ═══════════ */
 const Backend = GL.Backend = {
-  url: '', caps: null, status: 'none',
+  url: '', caps: null, models: null, status: 'none',
   load() { const s = Storage.get('backend', null); this.url = (s && s.url) || ''; },
   save(url) { this.url = (url || '').trim().replace(/\/+$/, ''); Storage.set('backend', { url: this.url }); },
   ready(cap) { return !!(this.url && this.caps && this.caps[cap]); },
   async check(silent) {
-    const base = this.url; this.caps = null;
+    const base = this.url; this.caps = null; this.models = null;
     if (!base) { this.status = 'none'; this.sync(); return false; }
     this.status = 'checking'; this.sync();
     try {
       const r = await fetch(base + '/api/health', { cache: 'no-store', signal: AbortSignal.timeout ? AbortSignal.timeout(6000) : undefined });
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json(); this.caps = { chat: !!j.chat, image: !!j.image, vision: !!j.vision }; this.status = 'ok';
+      const j = await r.json(); this.caps = { chat: !!j.chat, stream: !!j.stream, image: !!j.image, vision: !!j.vision }; this.models = j.models || null; this.status = 'ok';
       if (!silent) Toast.show('Backend connected');
     } catch (e) { this.status = 'error'; if (!silent) Toast.show('Could not reach the backend'); }
     this.sync(); return this.status === 'ok';
@@ -38,7 +38,72 @@ async function backendPost(path, body, signal) {
   if (!r.ok) { let m = 'Backend error (' + r.status + ')'; try { const j = await r.json(); if (j.error) m = j.error; } catch (e) {} throw Object.assign(new Error(m), { userMessage: m }); }
   return r.json();
 }
+async function backendStream(path, body, onDelta, signal) {
+  let r;
+  try { r = await fetch(Backend.url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, signal, body: JSON.stringify(body) }); }
+  catch (e) { if (e && e.name === 'AbortError') throw e; throw Object.assign(e, { userMessage: 'Backend is unreachable. Check Settings → AI Backend.' }); }
+  if (!r.ok) { let m = 'Backend error (' + r.status + ')'; try { const j = await r.json(); if (j.error) m = j.error; } catch (e) {} throw Object.assign(new Error(m), { userMessage: m }); }
+  if (!r.body || typeof r.body.getReader !== 'function') throw Object.assign(new Error('Streaming is unavailable'), { userMessage: 'This browser cannot read the AI stream.' });
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = '', full = '', finished = false;
+  const handle = block => {
+    const data = block.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trimStart()).join('\n').trim();
+    if (!data) return;
+    let j; try { j = JSON.parse(data); } catch (e) { return; }
+    if (j.error) throw Object.assign(new Error(j.error), { userMessage: j.error });
+    if (typeof j.text === 'string' && j.text && !j.done) { full += j.text; onDelta(j.text); }
+    if (j.done) { finished = true; if (!full && typeof j.text === 'string') full = j.text; }
+  };
+  while (!finished) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    buf = buf.replace(/\r\n/g, '\n');
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const block = buf.slice(0, i); buf = buf.slice(i + 2);
+      handle(block);
+      if (finished) break;
+    }
+  }
+  if (!finished && buf.trim()) handle(buf);
+  return { text: full };
+}
 const apiMessages = msgs => msgs.filter(m => m.text && m.text.trim()).map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.text }));
+
+/* Chat provider registry. Tool providers stay in their modules; this manager owns plain chat selection. */
+const ProviderManager = GL.ProviderManager = {
+  items: [],
+  register(p) {
+    if (!p || !p.name || !Array.isArray(p.capabilities)) throw new Error('Invalid provider');
+    this.items = this.items.filter(x => x.name !== p.name); this.items.push(p); return this;
+  },
+  candidates(cap, ctx) { return this.items.filter(p => p.capabilities.includes(cap) && (!p.available || p.available(ctx))); },
+  pick(cap, ctx) { return this.candidates(cap, ctx)[0] || null; },
+  canStream(ctx) { const p = this.pick('chat.stream', ctx); return !!(p && p.stream && (!p.canStream || p.canStream(ctx))); },
+  async chat(ctx) {
+    const p = this.pick('chat', ctx);
+    if (!p) throw Object.assign(new Error('No chat provider available'), { userMessage: 'No chat provider is available.' });
+    return p.reply(ctx);
+  },
+  async stream(ctx, onDelta) {
+    const p = this.pick('chat.stream', ctx);
+    if (!p || !p.stream || (p.canStream && !p.canStream(ctx))) throw new Error('Streaming is unavailable');
+    return p.stream(ctx, onDelta);
+  }
+};
+ProviderManager.register({
+  name: 'backend', capabilities: ['chat', 'chat.stream'],
+  available: () => Backend.ready('chat'),
+  canStream: () => !!(Backend.caps && Backend.caps.stream),
+  async reply(ctx) { const j = await backendPost('/api/chat', { messages: apiMessages(ctx.messages) }, ctx.signal); return { text: j.text || '…', model: j.model }; },
+  stream(ctx, onDelta) { return backendStream('/api/chat/stream', { messages: apiMessages(ctx.messages) }, onDelta, ctx.signal); }
+});
+ProviderManager.register({
+  name: 'demo', capabilities: ['chat'],
+  available: () => true,
+  reply: ctx => Provider.demo.reply(ctx)
+});
 
 /* ═══════════ Tools ═══════════ */
 const TOOLS = {
@@ -255,12 +320,13 @@ const Router = {
     }
     if (tool === 'vision') return GL.Vision.analyze({ ...ctx, userMsg: last });
     if (tool === 'code') return Code.reply(ctx, last);
-    if (Backend.ready('chat')) {
-      const j = await backendPost('/api/chat', { messages: apiMessages(ctx.messages) }, ctx.signal);
-      return { text: j.text || '…' };
-    }
-    return Provider.demo.reply(ctx);
-  }
+    return ProviderManager.chat(ctx);
+  },
+  canStream(ctx) {
+    const last = ctx.messages.slice().reverse().find(m => m.role === 'user') || {};
+    return !(last.x && last.x.tool) && ProviderManager.canStream(ctx);
+  },
+  stream(ctx, onDelta) { return ProviderManager.stream(ctx, onDelta); }
 };
 Provider.current = Router;
 
@@ -308,5 +374,5 @@ GL.SETTINGS_SCHEMA && GL.SETTINGS_SCHEMA.forEach(s => { if (s.id === 'about') s.
 /* PWA service worker */
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
 
-GL.hooks.afterInit = () => { Backend.load(); Backend.sync(); if (Backend.url) Backend.check(true); else if (/^https?:$/.test(location.protocol) && !/github\.io$/.test(location.hostname)) { fetch('/api/health', { cache: 'no-store' }).then(r => r.ok ? r.json() : Promise.reject()).then(j => { if (j && typeof j.chat !== 'undefined') { Backend.url = location.origin; Backend.caps = { chat: !!j.chat, image: !!j.image, vision: !!j.vision }; Backend.status = 'ok'; Backend.sync(); } }).catch(() => {}); } Tools.render(); if (isStandalone()) { const b = $('#installBtn'); if (b) b.hidden = true; } };
+GL.hooks.afterInit = () => { Backend.load(); Backend.sync(); if (Backend.url) Backend.check(true); else if (/^https?:$/.test(location.protocol) && !/github\.io$/.test(location.hostname)) { fetch('/api/health', { cache: 'no-store' }).then(r => r.ok ? r.json() : Promise.reject()).then(j => { if (j && typeof j.chat !== 'undefined') { Backend.url = location.origin; Backend.caps = { chat: !!j.chat, stream: !!j.stream, image: !!j.image, vision: !!j.vision }; Backend.models = j.models || null; Backend.status = 'ok'; Backend.sync(); } }).catch(() => {}); } Tools.render(); if (isStandalone()) { const b = $('#installBtn'); if (b) b.hidden = true; } };
 })();

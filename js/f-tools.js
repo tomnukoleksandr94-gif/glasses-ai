@@ -1,0 +1,312 @@
+/* GLASSES AI — Tool system, intent routing, coding mode, provider router, backend settings, PWA install */
+(() => {
+'use strict';
+const { h, icon, $, Toast, Menu, Modal, Storage, Store, State, Chats, Chat, Composer, Attachments, Thread, Settings, SettingsUI, Camera, Voice, Provider, attFiles, sleep, uid } = GL;
+const U = GL.U, P = GL.Projects, CG = GL.Codegen, Img = GL.Img;
+const CFG = window.GLASSES_CONFIG || {};
+
+/* ═══════════ Backend connection ═══════════ */
+const Backend = GL.Backend = {
+  url: '', caps: null, status: 'none',
+  load() { const s = Storage.get('backend', null); this.url = (s && s.url) || ''; },
+  save(url) { this.url = (url || '').trim().replace(/\/+$/, ''); Storage.set('backend', { url: this.url }); },
+  ready(cap) { return !!(this.url && this.caps && this.caps[cap]); },
+  async check(silent) {
+    const base = this.url; this.caps = null;
+    if (!base) { this.status = 'none'; this.sync(); return false; }
+    this.status = 'checking'; this.sync();
+    try {
+      const r = await fetch(base + '/api/health', { cache: 'no-store', signal: AbortSignal.timeout ? AbortSignal.timeout(6000) : undefined });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json(); this.caps = { chat: !!j.chat, image: !!j.image, vision: !!j.vision }; this.status = 'ok';
+      if (!silent) Toast.show('Backend connected');
+    } catch (e) { this.status = 'error'; if (!silent) Toast.show('Could not reach the backend'); }
+    this.sync(); return this.status === 'ok';
+  },
+  sync() {
+    const el = $('#beStatus'); if (!el) return;
+    const c = this.caps || {};
+    const txt = { none: 'Not connected — running in DEMO mode', checking: 'Checking…', error: 'Unreachable — running in DEMO mode', ok: 'Connected · chat ' + (c.chat ? 'on' : 'off') + ' · images ' + (c.image ? 'on' : 'off') + ' · vision ' + (c.vision ? 'on' : 'off') }[this.status];
+    el.textContent = txt; el.dataset.s = this.status;
+    document.documentElement.dataset.backend = this.status;
+  }
+};
+async function backendPost(path, body, signal) {
+  let r;
+  try { r = await fetch(Backend.url + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify(body) }); }
+  catch (e) { if (e && e.name === 'AbortError') throw e; throw Object.assign(e, { userMessage: 'Backend is unreachable. Check Settings → AI Backend.' }); }
+  if (!r.ok) { let m = 'Backend error (' + r.status + ')'; try { const j = await r.json(); if (j.error) m = j.error; } catch (e) {} throw Object.assign(new Error(m), { userMessage: m }); }
+  return r.json();
+}
+const apiMessages = msgs => msgs.filter(m => m.text && m.text.trim()).map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.text }));
+
+/* ═══════════ Tools ═══════════ */
+const TOOLS = {
+  image: { label: 'Create Image', icon: 'wand', ph: 'Опишіть зображення…' },
+  vision: { label: 'Analyze Image', icon: 'eye', ph: 'Запитання про фото…' },
+  code: { label: 'Coding', icon: 'code', ph: 'Що створити?' }
+};
+const DEFAULT_PH = Composer.input.placeholder || 'Повідомлення…';
+const IMG_RE = /((створ|згенер|намал|зроб|генеру|make|create|generate|draw|render)[^\n]{0,40}(зображен|картинк|малюнок|малюнк|ілюстрац|арт\b|постер|аватар|обкладинк|image|picture|illustration|artwork|poster|wallpaper|\bphoto)|(намалюй|draw me|imagine)\b)/i;
+const EDIT_RE = /(зміни|змін(?![а-яіїєґ])|поміняй|заміни|перероби|додай|додати|виправ|помилк|баг(?![а-яіїєґ])|оптиміз|поясни|продовж|переймен|зроби\s+(темн|світл|колір|акцент|більш)|change|modify|update|add\b|fix|bug|optimi[sz]e|explain|continue|rename|refactor|redesign|дизайн|акцент)/i;
+
+const Tools = {
+  cur: null, auto: false, img: { ratio: '1:1', style: 'cinematic' },
+  set(tool, { auto = false, quiet = false } = {}) {
+    if (this.cur === tool && this.auto === auto) { if (!tool || auto) return; }
+    this.cur = tool || null; this.auto = !!auto && !!tool; State.ui.tool = this.cur;
+    document.documentElement.dataset.tool = this.cur || '';
+    Composer.input.placeholder = this.cur ? TOOLS[this.cur].ph : DEFAULT_PH;
+    this.render();
+    if (this.cur && !quiet && !auto) Toast.show('Tool: ' + TOOLS[this.cur].label);
+  },
+  render() {
+    const bar = $('#toolBar'), t = this.cur;
+    bar.replaceChildren();
+    $('#visionBtn').classList.toggle('on', t === 'vision');
+    if (!t) { bar.hidden = true; this.renderQuick(); return; }
+    bar.hidden = false; bar.dataset.tool = t;
+    const chip = h('span', { class: 'tool-chip' + (this.auto ? ' auto' : '') }, icon(TOOLS[t].icon, 'sm'), h('span', { text: TOOLS[t].label + (this.auto ? ' · auto' : '') }),
+      h('button', { class: 'tc-x', type: 'button', 'aria-label': 'Exit ' + TOOLS[t].label + ' mode', onclick: () => this.set(null, { quiet: true }) }, icon('x', 'xs')));
+    bar.append(chip);
+    if (t === 'image') {
+      bar.append(h('div', { class: 'tb-seg', role: 'radiogroup', 'aria-label': 'Aspect ratio' }, Object.keys(Img.RATIOS).map(r => h('button', { class: 'tb-pill', type: 'button', role: 'radio', 'aria-checked': String(this.img.ratio === r), text: r, onclick: () => { this.img.ratio = r; this.render(); } }))));
+      bar.append(h('button', { class: 'tb-pill style', type: 'button', 'aria-haspopup': 'menu', onclick: e => Menu.open(e.currentTarget, Object.keys(Img.STYLES).map(s => ({ icon: 'wand', label: Img.STYLES[s].label, active: this.img.style === s, onClick: () => { this.img.style = s; this.render(); } })), { up: true, align: 'left' }) }, h('span', { text: Img.STYLES[this.img.style].label }), icon('chev', 'xs')));
+      bar.append(h('button', { class: 'tb-pill studio', type: 'button', onclick: () => Img.Studio.open({ prompt: Composer.input.value.trim(), ratio: this.img.ratio, style: this.img.style }) }, icon('expand', 'xs'), h('span', { text: 'Studio' })));
+    } else if (t === 'vision') {
+      bar.append(h('button', { class: 'tb-pill', type: 'button', onclick: () => $('#fileImages').click() }, icon('upload', 'xs'), h('span', { text: 'Add image' })));
+      bar.append(h('button', { class: 'tb-pill', type: 'button', onclick: () => Camera.open() }, icon('camera', 'xs'), h('span', { text: 'Camera' })));
+      GL.Vision.EXAMPLES.forEach(q => bar.append(h('button', { class: 'tb-pill ex', type: 'button', text: q, onclick: () => { Composer.setText(q); Composer.input.focus(); } })));
+    } else if (t === 'code') {
+      bar.append(h('span', { class: 'tb-hint', text: 'Local template engine — connect a backend for real AI code' }));
+    }
+    this.renderQuick();
+  },
+  renderQuick() {
+    const q = $('#quickRow'), chat = Chats.active(), p = chat && chat.projectId && P.get(chat.projectId);
+    q.replaceChildren();
+    if (!p || (this.cur && this.cur !== 'code')) { q.hidden = true; return; }
+    q.hidden = false;
+    q.append(h('span', { class: 'qr-name' }, icon('folder', 'xs'), h('span', { text: p.name })));
+    const mk = (label, text, send) => h('button', { class: 'tb-pill', type: 'button', text: label, onclick: () => { if (State.ui.generating) return; if (send) { Chat.send(text, [], { x: { tool: 'code' } }); } else { Tools.set('code', { quiet: true }); Composer.setText(text); Composer.input.focus(); } } });
+    [['Change design', 'Зміни дизайн: зроби акцентний колір ', false], ['Fix bug', 'Виправ помилки в проєкті', true], ['Add feature', 'Додай ', false], ['Optimize', 'Оптимізуй код', true], ['Explain code', 'Поясни код', true], ['Continue', 'Продовж роботу над проєктом', true]].forEach(a => q.append(mk(...a)));
+  }
+};
+GL.Tools = Tools;
+
+/* plus menu */
+GL.hooks.plusMenu = () => {
+  Menu.open(Composer.plusBtn, [
+    { icon: 'wand', label: 'Create Image', active: Tools.cur === 'image', onClick: () => Tools.set(Tools.cur === 'image' ? null : 'image') },
+    { icon: 'eye', label: 'Analyze Image', active: Tools.cur === 'vision', onClick: () => { Tools.set('vision'); if (!State.ui.attachments.some(a => a.kind === 'image')) $('#fileImages').click(); } },
+    { icon: 'code', label: 'Coding', active: Tools.cur === 'code', onClick: () => Tools.set(Tools.cur === 'code' ? null : 'code') },
+    'sep',
+    { icon: 'upload', label: 'Upload File', onClick: () => $('#fileDocs').click() },
+    { icon: 'camera', label: 'Camera', onClick: () => Camera.open() },
+    { icon: 'mic', label: Voice.active ? 'Stop voice input' : 'Voice Input', onClick: () => Voice.toggle() }
+  ], { up: true, align: 'left' });
+};
+$('#visionBtn').addEventListener('click', () => { Tools.set('vision'); if (!State.ui.attachments.some(a => a.kind === 'image')) $('#fileImages').click(); });
+GL.hooks.onAttach = () => {
+  const hasImg = State.ui.attachments.some(a => a.kind === 'image');
+  if (hasImg && !Tools.cur) Tools.set('vision', { auto: true });
+};
+const origRemove = Attachments.remove.bind(Attachments);
+Attachments.remove = id => { origRemove(id); if (Tools.auto && Tools.cur === 'vision' && !State.ui.attachments.some(a => a.kind === 'image')) Tools.set(null, { quiet: true }); };
+
+/* tag above user messages */
+GL.hooks.userTag = m => (m.x && m.x.tool && TOOLS[m.x.tool]) ? h('div', { class: 'msg-tag' }, icon(TOOLS[m.x.tool].icon, 'xs'), h('span', { text: TOOLS[m.x.tool].label })) : null;
+
+/* intent → x.tool */
+GL.hooks.beforeSend = (text, atts) => {
+  let tool = Tools.cur, auto = false;
+  const chat = Chats.active(), hasProj = !!(chat && chat.projectId && P.get(chat.projectId));
+  const hasImg = atts.some(a => a.kind === 'image');
+  if (!tool) {
+    if (hasImg) tool = 'vision';
+    else if (IMG_RE.test(text)) tool = 'image';
+    else if ((CG.CREATE_RE.test(text) && CG.CODE_NOUN_RE.test(text)) || (hasProj && EDIT_RE.test(text) && text.length < 220) || atts.some(a => /\.(html?|css|js|json|py|md)$/i.test(a.name) && /поясни|виправ|зміни|додай|оптиміз|explain|fix|change|add/i.test(text))) tool = 'code';
+    auto = !!tool;
+  }
+  if (tool === 'image' && !text.trim()) { Toast.show('Опишіть зображення текстом'); return { cancel: true }; }
+  if (tool === 'vision' && !hasImg) { Toast.show('Додайте зображення для аналізу'); $('#fileImages').click(); return { cancel: true }; }
+  const x = { tool: tool || undefined };
+  if (tool === 'image') x.imageParams = Img.parseRequest(text, auto ? {} : Tools.img);
+  if (auto) { Tools.set(tool, { auto: true }); Toast.show('Режим: ' + TOOLS[tool].label); }
+  return { x: tool ? x : undefined };
+};
+const origSetGen = Chat.setGenerating.bind(Chat);
+Chat.setGenerating = v => { origSetGen(v); if (!v && Tools.auto) Tools.set(null, { quiet: true }); };
+const origShow = Thread.show.bind(Thread); let lastChat = null;
+Thread.show = function (chat) { origShow(chat); const id = chat ? chat.id : null; if (id !== lastChat) { lastChat = id; if (Tools.cur) Tools.set(null, { quiet: true }); else Tools.renderQuick(); } else Tools.renderQuick(); };
+
+/* ═══════════ Message extras renderer ═══════════ */
+const STEP_LABELS = ['Understanding request', 'Planning', 'Writing code', 'Preparing files', 'Completed'];
+function stepsNode(s, done) {
+  const node = h('div', { class: 'steps' + (s.done ? ' finished' : ''), role: 'status', 'aria-live': 'polite' });
+  STEP_LABELS.forEach((l, i) => {
+    const state = i < s.idx || s.done ? 'done' : i === s.idx ? 'active' : 'todo';
+    node.append(h('div', { class: 'step ' + state }, h('span', { class: 'step-dot' }, state === 'done' ? icon('check', 'xs') : null), h('span', { class: 'step-l', text: l })));
+  });
+  return node;
+}
+GL.hooks.renderX = view => {
+  const x = view.msg.x, el = view.xEl; el.replaceChildren();
+  if (!x) return;
+  if (x.steps) el.append(stepsNode(x.steps));
+  if (x.project) {
+    const px = x.project;
+    if (px.log && px.log.length) el.append(h('ul', { class: 'changes' }, px.log.map(l => h('li', {}, icon('check', 'xs'), h('span', { text: l })))));
+    if (px.id && !px.hideCard) el.append(GL.UI.projectCard(px.id));
+  }
+  if (x.image) el.append(Img.chatCard(view));
+  if (x.vision) el.append(GL.Vision.visionCard(view));
+};
+
+/* ═══════════ Coding mode ═══════════ */
+const Code = {
+  async steps(ctx, extra) {
+    const { ai, view, signal } = ctx;
+    ai.x = Object.assign(ai.x || {}, { steps: { idx: 0, done: false } }); view.el.dataset.xbusy = '1'; view.refreshX();
+    for (let i = 0; i < 4; i++) { ai.x.steps.idx = i; view.refreshX(); await sleep(420 + Math.random() * 380, signal); if (extra && extra[i]) extra[i](); }
+    ai.x.steps.idx = 4; ai.x.steps.done = true; view.refreshX();
+  },
+  async importFiles(userMsg) {
+    const out = [];
+    for (const a of (userMsg.attachments || [])) {
+      const f = attFiles.get(a.id); if (!f || !/\.(html?|css|js|mjs|json|py|md|txt)$/i.test(f.name) || f.size > 400000) continue;
+      try { out.push({ name: f.name.replace(/\s+/g, '-'), content: await f.text() }); } catch (e) {}
+    }
+    return out;
+  },
+  async reply(ctx, userMsg) {
+    const { chat, ai } = ctx, text = (userMsg.text || '').trim(), ua = CG.hasCyr(text) || !/[a-z]/i.test(text);
+    let proj = chat.projectId ? P.get(chat.projectId) : null;
+    const imported = await this.importFiles(userMsg);
+    const wantsCreate = CG.CREATE_RE.test(text) && CG.CODE_NOUN_RE.test(text);
+    const prevProjectId = chat.projectId || null;
+
+    // ---- real AI backend (returns files in the same shape) ----
+    if (Backend.ready('chat')) {
+      await this.steps(ctx);
+      const j = await backendPost('/api/code', { messages: apiMessages(ctx.messages), files: proj ? proj.files : imported }, ctx.signal);
+      if (Array.isArray(j.files) && j.files.length) {
+        const files = j.files.filter(f => f && f.name && typeof f.content === 'string').slice(0, 20).map(f => ({ name: String(f.name).replace(/[^\w.\-\/]/g, '-').slice(0, 60), content: f.content }));
+        if (proj && !wantsCreate) { P.update(proj, files, j.message); ai.x.project = { id: proj.id, version: proj.version, base: proj.version - 1, prev: prevProjectId }; }
+        else { proj = P.create({ name: j.name || 'project', title: j.title || 'Project', desc: j.description || '', kind: 'web', template: 'ai', files }); chat.projectId = proj.id; ai.x.project = { id: proj.id, version: 1, base: null, prev: prevProjectId }; }
+        document.dispatchEvent(new CustomEvent('glasses:project', { detail: proj.id }));
+      }
+      return { text: j.message || 'Готово.' };
+    }
+
+    // ---- local template engine ----
+    if (imported.length && !proj) {
+      proj = P.create({ name: 'imported-project', title: imported[0].name, desc: (ua ? 'Імпортовано з вкладення (' : 'Imported from attachment (') + imported.length + ')', kind: 'web', template: 'imported', files: imported });
+      chat.projectId = proj.id; ai.x = Object.assign(ai.x || {}, { project: { id: proj.id, version: 1, base: null, prev: prevProjectId } });
+      await this.steps(ctx);
+      ai.x.project = { id: proj.id, version: 1, base: null, prev: prevProjectId };
+      const r = CG.editProject(proj, text || 'поясни код');
+      return { text: (ua ? 'Файли імпортовано як проєкт **' + proj.title + '**.\n\n' : 'Files imported as project **' + proj.title + '**.\n\n') + (r.text || nextText(proj, ua)) };
+    }
+    if (proj && !wantsCreate) {
+      const base = proj.version;
+      await this.steps(ctx);
+      const r = CG.editProject(proj, text);
+      if (r.files) {
+        P.update(proj, r.files, (r.log || []).join('; '));
+        ai.x.project = { id: proj.id, version: proj.version, base, prev: prevProjectId, log: r.log };
+        document.dispatchEvent(new CustomEvent('glasses:project', { detail: proj.id }));
+        return { text: r.text || ((ua ? 'Оновив проєкт до версії **v' + proj.version + '**. Зміни:' : 'Updated the project to **v' + proj.version + '**. Changes:') + '\n\n' + (r.log || []).map(l => '- ' + l).join('\n') + '\n\n' + (ua ? 'Відкрийте Preview, щоб побачити результат.' : 'Open Preview to see the result.')) };
+      }
+      ai.x.project = { id: proj.id, version: proj.version, base: null, prev: prevProjectId, hideCard: r.intent === 'unknown' };
+      if (r.text) return { text: r.text };
+      return { text: ua ? 'Локальний редактор GLASSES розуміє такі команди: **змінити колір/тему/назву**, **додати** відгуки, FAQ, форму, кнопку «Вгору», анімацію, **виправити помилки**, **оптимізувати**, **пояснити код**, **продовжити**. Складніші зміни («зроби як у Stripe», нова логіка) потребують підключеного AI backend (Settings → AI Backend). Проєкт залишився без змін.' : 'The local editor understands: **change colour/theme/name**, **add** reviews, FAQ, form, back-to-top, animation, **fix bugs**, **optimise**, **explain**, **continue**. Anything more complex needs a connected AI backend (Settings → AI Backend). The project was not changed.' };
+    }
+    if (wantsCreate || (!proj && Tools.cur === 'code' && CG.CODE_NOUN_RE.test(text))) {
+      const g = CG.generate(text);
+      await this.steps(ctx);
+      proj = P.create({ name: g.name, title: g.title, desc: g.desc, kind: g.kind, template: g.template, files: g.files });
+      chat.projectId = proj.id; ai.x.project = { id: proj.id, version: 1, base: null, prev: prevProjectId };
+      const L = g.lang === 'ua';
+      const msg = [
+        L ? `Створив проєкт **${g.title}** — ${proj.files.length === 1 ? 'файл' : proj.files.length + ' файл(и)'} у картці нижче.` : `Created **${g.title}** — ${proj.files.length === 1 ? 'one file' : proj.files.length + ' files'} in the card below.`, '',
+        L ? 'Що всередині:' : 'What is inside:', ...proj.files.map(f => '- `' + f.name + '` — ' + U.kb(U.bytes(f.content))), '',
+        U.langOf(proj.files[0].name) === 'py' && !P.isWeb(proj) ? (L ? 'Запуск: `python main.py`. Перегляд коду — кнопка **Open**.' : 'Run with `python main.py`. View the code with **Open**.') : (L ? '**Open** — редактор коду, **Preview** — запуск у безпечному sandbox (Desktop/Mobile), **Download** — файли або .zip.' : '**Open** — code editor, **Preview** — sandboxed live run (Desktop/Mobile), **Download** — files or .zip.'), '',
+        L ? 'Згенеровано локальним шаблонним рушієм GLASSES (демо-режим, без нейромережі). ' + (g.exact ? '' : 'Точного шаблону для вашого запиту немає, тому я взяв найближчий каркас.') : 'Generated by the local GLASSES template engine (demo mode, no neural network). ' + (g.exact ? '' : 'There is no exact template for this request, so I used the closest scaffold.'),
+        L ? 'Далі можна: змінити дизайн, додати функцію, виправити помилки, оптимізувати, пояснити код — кнопки над полем вводу.' : 'Next: change the design, add a feature, fix bugs, optimise or explain the code — use the buttons above the input.'
+      ].join('\n');
+      return { text: msg };
+    }
+    return Provider.demo.reply(ctx);
+  }
+};
+function nextText(p, ua) { return CG.editProject(p, 'продовжити').text; }
+
+/* ═══════════ Provider router ═══════════ */
+const Router = {
+  name: 'router',
+  async reply(ctx) {
+    const last = ctx.messages.slice().reverse().find(m => m.role === 'user') || { text: '', attachments: [] };
+    const tool = last.x && last.x.tool;
+    if (tool === 'image') {
+      const params = Object.assign({}, last.x.imageParams || Img.parseRequest(last.text));
+      if (ctx.avoid !== undefined) params.seed = Math.floor(Math.random() * 1e9);
+      return Img.chatGenerate(ctx, params);
+    }
+    if (tool === 'vision') return GL.Vision.analyze({ ...ctx, userMsg: last });
+    if (tool === 'code') return Code.reply(ctx, last);
+    if (Backend.ready('chat')) {
+      const j = await backendPost('/api/chat', { messages: apiMessages(ctx.messages) }, ctx.signal);
+      return { text: j.text || '…' };
+    }
+    return Provider.demo.reply(ctx);
+  }
+};
+Provider.current = Router;
+
+GL.hooks.beforeRegen = (chat, ai) => {
+  const px = ai.x && ai.x.project; if (!px) return;
+  const p = P.get(px.id); if (!p) return;
+  if (px.base != null) { if (p.version === px.version) P.revertTo(p, px.base); }
+  else { delete P.load()[px.id]; P.save(); if (chat.projectId === px.id) chat.projectId = px.prev || null; }
+  document.dispatchEvent(new CustomEvent('glasses:project', { detail: px.id }));
+};
+
+/* ═══════════ Settings: AI Backend + App ═══════════ */
+const origRender = SettingsUI.render.bind(SettingsUI);
+let deferredInstall = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredInstall = e; const b = $('#installBtn'); if (b) b.hidden = false; });
+window.addEventListener('appinstalled', () => { deferredInstall = null; Toast.show('GLASSES installed'); });
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+async function installApp() {
+  if (isStandalone()) return Toast.show('Already running as an installed app');
+  if (deferredInstall) { deferredInstall.prompt(); try { await deferredInstall.userChoice; } catch (e) {} deferredInstall = null; return; }
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  Modal.open({ title: 'Install GLASSES', body: h('div', {}, h('p', { text: ios ? 'In Safari tap Share, then “Add to Home Screen”.' : 'Open the browser menu and choose “Install app” (Chrome / Edge) or “Add to Home screen”. The install option appears when the site is opened over HTTPS.' }), h('p', { text: 'GLASSES works offline after the first visit.' })), actions: [{ label: 'Got it', kind: 'primary' }] });
+}
+SettingsUI.render = function () {
+  origRender();
+  const rootEl = $('#settingsRoot'), anchor = $('#sec-privacy');
+  const urlIn = h('input', { type: 'url', id: 'beUrl', class: 'be-in', placeholder: 'https://your-backend.example.com', inputmode: 'url', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Backend URL' }); urlIn.value = Backend.url;
+  const save = h('button', { class: 'btn primary sm', type: 'button', text: 'Save & test', onclick: async () => { const v = urlIn.value.trim(); if (v && !/^https?:\/\//i.test(v)) return Toast.show('URL must start with http:// or https://'); Backend.save(v); await Backend.check(false); } });
+  const clear = h('button', { class: 'btn ghost sm', type: 'button', text: 'Disconnect', onclick: () => { urlIn.value = ''; Backend.save(''); Backend.check(true); Toast.show('Disconnected — DEMO mode'); } });
+  const be = h('section', { id: 'sec-backend' }, h('h3', { class: 'sec-title', text: 'AI Backend' }),
+    h('div', { class: 'card' },
+      h('div', { class: 'row col' }, h('span', { class: 'row-text' }, h('span', { class: 'row-label', text: 'Backend URL' }), h('span', { class: 'row-desc', text: 'Your own server (see /server in the repository). API keys stay on the server — never in this app.' })), urlIn, h('div', { class: 'be-actions' }, save, clear)),
+      h('div', { class: 'row' }, h('span', { class: 'row-text' }, h('span', { class: 'row-label', text: 'Status' }), h('span', { class: 'row-desc', id: 'beStatus', text: '' })), h('span', { class: 'be-dot', 'aria-hidden': 'true' }))));
+  const app = h('section', { id: 'sec-app' }, h('h3', { class: 'sec-title', text: 'Get the App' }),
+    h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('span', { class: 'row-text' }, h('span', { class: 'row-label', text: 'Install GLASSES' }), h('span', { class: 'row-desc', text: 'Add to your home screen or desktop. Works offline.' })), h('button', { class: 'btn ghost sm', id: 'installBtn', type: 'button', text: 'Install', onclick: installApp })),
+      CFG.zipUrl ? h('div', { class: 'row' }, h('span', { class: 'row-text' }, h('span', { class: 'row-label', text: 'Download offline copy' }), h('span', { class: 'row-desc', text: 'A .zip you can open without internet (open index.html).' })), h('a', { class: 'btn ghost sm', href: CFG.zipUrl, target: '_blank', rel: 'noopener', text: 'Download' })) : null,
+      CFG.repoUrl ? h('div', { class: 'row' }, h('span', { class: 'row-text' }, h('span', { class: 'row-label', text: 'Source code' }), h('span', { class: 'row-desc', text: 'Open-source project on GitHub.' })), h('a', { class: 'btn ghost sm', href: CFG.repoUrl, target: '_blank', rel: 'noopener', text: 'Open' })) : null));
+  rootEl.insertBefore(be, anchor); rootEl.insertBefore(app, anchor);
+  Backend.sync();
+};
+// version text
+GL.SETTINGS_SCHEMA && GL.SETTINGS_SCHEMA.forEach(s => { if (s.id === 'about') s.rows.forEach(r => { if (r.label === 'GLASSES' && r.value) r.value = 'Version 2.0'; }); });
+
+/* PWA service worker */
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+
+GL.hooks.afterInit = () => { Backend.load(); Backend.sync(); if (Backend.url) Backend.check(true); else if (/^https?:$/.test(location.protocol) && !/github\.io$/.test(location.hostname)) { fetch('/api/health', { cache: 'no-store' }).then(r => r.ok ? r.json() : Promise.reject()).then(j => { if (j && typeof j.chat !== 'undefined') { Backend.url = location.origin; Backend.caps = { chat: !!j.chat, image: !!j.image, vision: !!j.vision }; Backend.status = 'ok'; Backend.sync(); } }).catch(() => {}); } Tools.render(); if (isStandalone()) { const b = $('#installBtn'); if (b) b.hidden = true; } };
+})();

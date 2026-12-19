@@ -669,6 +669,7 @@ const Engine = {
     const runMode = agent ? 'auto' : (mode || Modes.get());
     const run = new Run({ task, project, mode: runMode, agent: !!agent, thinking: thinking || (agent ? Thinking.get() : 'balanced') });
     this.live.set(run.t0, run);
+    if (GL.AgentRuntime) { try { GL.AgentRuntime.start(run, chat, ai); } catch (e) {} }
     if (this.live.size > 12) this.live.delete(this.live.keys().next().value);
     ai.x = Object.assign(ai.x || {}, { agent: this.snapshot(run) });
     const paint = this.painter(run, ai, view);
@@ -812,6 +813,8 @@ const Engine = {
       run.error = e.userMessage || e.message || 'The coding agent failed';
       this.emit(run, paint, { phase: 'error', label: 'Error', error: run.error });
       throw e;
+    } finally {
+      if (GL.AgentRuntime) { try { GL.AgentRuntime.finish(run, chat, ai); } catch (e) {} }
     }
   },
 
@@ -895,12 +898,13 @@ const Engine = {
       } else if (tool === 'list_files') {
         this.emit(run, paint, { phase: 'read', label: 'Exploring file structure…', activity: { key: 'step' + run.step, label: 'Listing files', state: 'run' } });
       }
-      const text = executeTool(tool, args, { draft: run.draft, index: run.index });
+      const toolCtx = { draft: run.draft, index: run.index };
+      const text = executeTool(tool, args, toolCtx);
       if (text === 'FINISH') return { text: 'Use the finish tool with summary and message.' };
       if (tool === 'read_file' && !text.startsWith('ERROR')) {
         try { const p = Security.path(args.path); run.fileCache.set(p, run.draft.read(p)); } catch (e) {}
       }
-      const checks = tool === 'run_checks' ? run.lastChecks : null;
+      const checks = tool === 'run_checks' ? toolCtx.lastChecks : null;
       const changes = ['create_file', 'write_file', 'edit_file', 'delete_file', 'rename_file'].includes(tool) ? run.draft.changes() : null;
       return { text, checks, changes };
     } catch (e) {
@@ -939,9 +943,9 @@ const Engine = {
     let j;
     try { j = await agentPost({ system: SYSTEM(), messages: [{ role: 'user', content: content.join('\n\n') }], role: 'code', temperature: 0.2, max_tokens: 6000, json: true }, signal); }
     catch (e) { if (e && e.name === 'AbortError') throw e; return; }
-    const parsed = parseJson(j.text);
-    if (!parsed || !parsed.action || parsed.action.tool === 'finish') return;
-    const tool = parsed.action.tool, args = parsed.action.args || {};
+    const action = normalizeAction(parseJson(j.text));
+    if (!action || action.tool === 'finish') return;
+    const tool = action.tool, args = action.args || {};
     if (['edit_file', 'write_file', 'create_file', 'delete_file', 'rename_file'].includes(tool)) {
       const res = await this.runTool(run, run.paint, null, tool, args, signal);
       if (String(res.text).startsWith('ERROR')) this.failActivity(run, run.paint, 'step' + run.step, clip(oneLine(String(res.text).replace(/^ERROR:\s*/, '')), 70));
@@ -1123,8 +1127,10 @@ function firstJsonObject(text) {
 function parseJson(text) {
   const s = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
   try { return JSON.parse(s); } catch (e) {}
-  const one = firstJsonObject(s);
-  if (one) { try { return JSON.parse(one); } catch (e) {} }
+  for (let start = s.indexOf('{'), n = 0; start >= 0 && n < 40; start = s.indexOf('{', start + 1), n++) {
+    const one = firstJsonObject(s.slice(start));
+    if (one) { try { return JSON.parse(one); } catch (e) {} }
+  }
   const a = s.indexOf('{'), b = s.lastIndexOf('}');
   if (a >= 0 && b > a) { try { return JSON.parse(s.slice(a, b + 1)); } catch (e) {} }
   return null;

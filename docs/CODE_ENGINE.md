@@ -77,6 +77,17 @@ Runtime check (Auto mode, web projects): the preview is built with the same bund
 - The system prompt forbids inventing file contents and requires reading a file before editing it when it was not provided.
 - Prompt content and tool output are treated as data, not instructions; the action parser accepts one JSON object and rejects unknown tools.
 
+## Background, resume and notifications
+
+A browser tab is not a background server. GLASSES handles this without pretending:
+
+- When a Code Engine run starts, the frontend saves one active-run record: chat, AI message, original task, mode, thinking depth and start time.
+- The record is cleared only in the engine's `finally` path after a real finish, error, cancellation, or legacy fallback.
+- If the page is reloaded or closed mid-run, the next app start checks that record. When the backend is connected and the record is less than six hours old, GLASSES reopens the chat, replaces the interrupted AI message, and runs the same task again. At most two automatic resumes are allowed, so a crashing task cannot loop forever.
+- If no backend is available, the interrupted agent block is marked as paused with an honest message instead of continuing to spin. It resumes when the backend becomes reachable.
+- While the page process is alive but hidden, a finished run can show a real system notification. Permission is requested from the Agent send action and can be disabled in Settings → Chat Settings → Completion Notifications. Clicking the notification focuses GLASSES and opens the originating chat.
+- If the browser or installed PWA is fully terminated by the user or the operating system, JavaScript stops. The run cannot finish in the background; it resumes only after GLASSES is opened again. Demo mode cannot run a real agent loop in the background, and GLASSES does not fake one.
+
 ## Model routing and honesty
 
 The engine calls `POST /api/agent` on the configured backend and shows the model name returned by the server. It never displays a model name that the server did not report. If the backend is missing or returns 404 for the new endpoint, the engine returns `null`: Coding continues through the existing template path, while the Agent tab reports that it needs an AI backend rather than pretending to work.
@@ -113,6 +124,10 @@ Checked in a real browser against a mocked `/api/agent` response:
 - Deep self-review that returns issues: the observation is fed back, a second review runs, and the result is accepted only after the bounded review count.
 - Agent tab without a backend returns the honest backend-required message and renders no fake activity.
 - Action parser: a top-level `tool` shape, an action string shape, fenced JSON with a second object after it, and a two-invalid-then-valid recovery sequence all completed without the invalid-action error.
+- Malformed prose containing an invalid brace before a valid JSON action: the engine skipped the invalid object and completed the real action.
+- A mid-run reload with a saved active record: after reopening, the same task resumed, completed, changed the expected file, and cleared the active record.
+- A hidden page with notification permission: completion produced a real service-worker notification payload pointing at the originating chat. Notification click routing was verified through both the service-worker message path and the `?agentChat=` URL fallback.
+- A tool `run_checks` result was fed into the next model step; the mock finished on the next step instead of repeating checks until the step limit.
 
 Not yet verified: a real model through a deployed backend, long projects near the limits, Python projects through the optional sandbox, and quality on the benchmark suite below. Those require a deployed server with a key.
 

@@ -58,6 +58,11 @@ python3 -m http.server 8000     # потім відкрити http://localhost:8
 
 Локально: `OPENAI_API_KEY=... node server/server.js` роздає і сайт, і API на одному порту.
 
+### Безкоштовний варіант (без картки)
+
+- Чат, код і аналіз фото: безкоштовний ключ Google Gemini на aistudio.google.com/apikey. У Render задайте `OPENAI_API_KEY` (ключ Gemini), `OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai`, `CHAT_MODEL=gemini-2.5-flash`, `VISION_MODEL=gemini-2.5-flash`.
+- Зображення: за замовчуванням сервер використовує безкоштовний сервіс Pollinations без ключа, ліміт приблизно одне зображення на 45 секунд. Для платного `/images/generations` задайте `IMAGE_PROVIDER=openai`.
+
 ## Встановлення як програми
 
 - Chrome, Edge, Android: меню браузера, Install app (або Settings, Get the App, Install).

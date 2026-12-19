@@ -13,6 +13,8 @@ const CHAT_MODEL = process.env.CHAT_MODEL || 'gpt-4o-mini';
 const VISION_MODEL = process.env.VISION_MODEL || CHAT_MODEL;
 const IMAGE_MODEL = process.env.IMAGE_MODEL || 'gpt-image-1';
 const ENABLE_IMAGE = process.env.ENABLE_IMAGE !== '0';
+// Free keyless image generation (Pollinations) is the default; set IMAGE_PROVIDER=openai to use the paid /images/generations endpoint.
+const IMAGE_PROVIDER = (process.env.IMAGE_PROVIDER || 'pollinations').toLowerCase();
 const ORIGINS = (process.env.ALLOWED_ORIGINS || '*').split(',').map(s => s.trim()).filter(Boolean);
 const STATIC_DIR = path.resolve(process.env.STATIC_DIR || path.join(__dirname, '..'));
 const MAX_BODY = 12 * 1024 * 1024;
@@ -72,6 +74,16 @@ const routes = {
   async 'POST /api/image'(b) {
     const prompt = String(b.prompt || '').slice(0, 1500); if (!prompt) throw Object.assign(new Error('Empty prompt'), { code: 400 });
     const size = { '1:1': '1024x1024', '16:9': '1536x1024', '4:3': '1536x1024', '3:4': '1024x1536', '9:16': '1024x1536' }[b.ratio] || '1024x1024';
+    if (IMAGE_PROVIDER === 'pollinations') {
+      const dims = { '1:1': [1024, 1024], '16:9': [1280, 720], '4:3': [1024, 768], '3:4': [768, 1024], '9:16': [720, 1280] }[b.ratio] || [1024, 1024];
+      const q = new URLSearchParams({ width: dims[0], height: dims[1], nologo: 'true', seed: String(+b.seed || Math.floor(Math.random() * 1e9)) });
+      const r = await fetch('https://image.pollinations.ai/prompt/' + encodeURIComponent((b.style ? b.style + ' style. ' : '') + prompt) + '?' + q, { signal: AbortSignal.timeout(90000) });
+      if (!r.ok || !(r.headers.get('content-type') || '').startsWith('image/')) {
+        let m = 'Free image service is busy, try again'; try { const j = await r.json(); if (j.error && j.error.message) m = j.error.message.replace(/, or get unlimited.*$/, '') + ' (free tier: 1 image per 45 seconds)'; } catch (e) {}
+        throw Object.assign(new Error(m), { code: 429 });
+      }
+      return { image: 'data:' + r.headers.get('content-type') + ';base64,' + Buffer.from(await r.arrayBuffer()).toString('base64') };
+    }
     const j = await upstream('/images/generations', { model: IMAGE_MODEL, prompt: (b.style ? b.style + ' style. ' : '') + prompt, size, n: 1 });
     const d = j.data && j.data[0]; if (!d) throw new Error('No image returned');
     return { image: d.b64_json ? 'data:image/png;base64,' + d.b64_json : d.url };
@@ -82,11 +94,12 @@ http.createServer(async (req, res) => {
   cors(req, res);
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   const url = new URL(req.url, 'http://x');
-  if (url.pathname === '/api/health') return send(res, 200, { ok: true, chat: !!KEY, vision: !!KEY, image: !!KEY && ENABLE_IMAGE, version: '2.0.0' });
+  if (url.pathname === '/api/health') return send(res, 200, { ok: true, chat: !!KEY, vision: !!KEY, image: ENABLE_IMAGE && (IMAGE_PROVIDER === 'pollinations' || !!KEY), version: '2.0.0' });
   const handler = routes[req.method + ' ' + url.pathname];
   if (url.pathname.startsWith('/api/')) {
     if (!handler) return send(res, 404, { error: 'Not found' });
-    if (!KEY) return send(res, 501, { error: 'AI is not configured on this server: set OPENAI_API_KEY.' });
+    const freeImage = url.pathname === '/api/image' && IMAGE_PROVIDER === 'pollinations' && ENABLE_IMAGE;
+    if (!KEY && !freeImage) return send(res, 501, { error: 'AI is not configured on this server: set OPENAI_API_KEY (a free Gemini or Groq key works, see README).' });
     if (limited(req.socket.remoteAddress || 'x')) return send(res, 429, { error: 'Too many requests, try again in a minute.' });
     try { return send(res, 200, await handler(await readBody(req))); }
     catch (e) { console.error(e.message); return send(res, e.code || 500, { error: e.message }); }

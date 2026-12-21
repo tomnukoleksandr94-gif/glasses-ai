@@ -15,6 +15,7 @@
 | Memory | Локальна база памʼяті в IndexedDB: зберігає нотатки з чатів, факти після «Запамʼятай, що …», показує їх у Settings і дозволяє забути | Релевантні спогади додаються до наступного запиту в підключену модель; поточна модель не отримує всю базу, лише кілька коротких фрагментів. Деталі — [docs/MEMORY.md](docs/MEMORY.md) |
 | Coding | Детермінований шаблонний рушій (сайти, ігри, Telegram Mini App, Python, JS-модулі) і локальні правки (колір, секції, оптимізація, пояснення) | Coding Agent: читання проєкту, план, правки через інструменти, реальні перевірки, виправлення помилок і diff перед застосуванням; режими Ask, Plan, Code, Auto. Деталі та чесні обмеження — [docs/CODE_ENGINE.md](docs/CODE_ENGINE.md) |
 | Agent | Недоступний: чесно повідомляє, що потрібен AI backend, і не підставляє шаблон | Автономний агент для великих проєктів: читає проєкт, планує, створює файли пакетно, перевіряє результат і виправляє помилки; глибина Fast, Balanced або Deep з різними лімітами кроків, контексту й самоперевіркою в Deep. Деталі — [docs/CODE_ENGINE.md](docs/CODE_ENGINE.md) |
+| Model Center | Недоступний без backend | Реєстр реально налаштованих моделей, перевірка провайдера через `/models`, статуси verified/error/unconfigured, вибір моделі або Auto, Usage dashboard. Модель не позначається доступною без успішної перевірки |
 | Resilient runs | Не імітує фонову роботу без backend | Активний запуск зберігається локально: якщо сторінку закрито або перезавантажено, після відкриття GLASSES автоматично продовжує його з реальним backend. Коли вкладка живе у фоні, після завершення приходить системне сповіщення. Повністю закритий браузер не може виконувати JavaScript, тому робота не триває без процесу застосунку — вона відновлюється після відкриття |
 
 Спільне для всіх режимів: картки файлів і проєктів (Open, Preview, Download, Share), повноекранний редактор із підсвічуванням, номерами рядків і пошуком, live preview в ізольованому `sandbox` iframe (Desktop/Mobile, Refresh, Fullscreen), завантаження .zip, Web Share API з файлами, теми Light/Dark/Glass, мобільна адаптація.
@@ -42,8 +43,11 @@ js/f-agent-runtime.js збереження активного запуску, в
 css/code.css          стилі агента й анімацій статусів
 docs/CODE_ENGINE.md   архітектура, безпека, обмеження, запуск
 docs/MEMORY.md        памʼять чатів: зберігання, пошук, приватність
+docs/AUDIT_3.0.md     аудит багів, безпеки, DEMO-функцій і відсутніх модулів
+docs/CHANGELOG_3.0.md зміни першого безпечного етапу 3.0
 tests/code-engine/    набір реальних задач для оцінювання агента
 server/server.js      необов'язковий backend без залежностей (Node 18+)
+server/lib/           security, model registry, validation
 server/video/         серверний Video Provider Manager і Magic Hour provider
 sw.js, manifest.webmanifest, icons/   PWA
 ```
@@ -59,15 +63,18 @@ python3 -m http.server 8000     # потім відкрити http://localhost:8
 Ключі API ніколи не кладуться у фронтенд чи репозиторій.
 
 1. Розгорніть `server/` на будь-якому Node-хостингу (Render, Railway, Fly.io, VPS). Є `Dockerfile` і `render.yaml`.
-2. Задайте змінну середовища `OPENAI_API_KEY` (за потреби `OPENAI_BASE_URL`, `CHAT_MODEL`, `FAST_MODEL`, `SMART_MODEL`, `CODE_MODEL`, `VISION_MODEL`, `IMAGE_MODEL`, `ALLOWED_ORIGINS`; див. `server/.env.example`).
+2. Задайте змінну середовища `OPENAI_API_KEY` (за потреби `OPENAI_BASE_URL`, `CHAT_MODEL`, `FAST_MODEL`, `SMART_MODEL`, `CODE_MODEL`, `VISION_MODEL`, `IMAGE_MODEL`, `ALLOWED_ORIGINS`, `QUOTA_SALT`; див. `server/.env.example`).
 3. За бажанням задайте `ENABLE_SANDBOX_EXEC=1`, щоб дозволити обмежений sandbox-перевірки синтаксису для Coding Agent (`node --check`, `python -m py_compile`, `JSON.parse`); довільні команди не виконуються. Без цієї змінної агент користується локальними перевірками.
 4. Для Video Studio додатково задайте `MAGIC_HOUR_API_KEY` і `ENABLE_VIDEO=1`. Без обох змінних відео-маршрути вимкнені, а студія чесно показує причину. Ключ залишається тільки на сервері.
-5. У застосунку: Settings, AI Backend, вставте URL сервера і натисніть Save & test. Статус покаже, які можливості доступні.
+5. У застосунку: Settings, AI Backend, вставте URL сервера і натисніть Save & test. Статус покаже, які можливості доступні. У Settings, Model Center можна перевірити провайдерів і вибрати модель або Auto.
+6. Додаткові моделі можна описати в `MODEL_REGISTRY_JSON`; ключ задається лише назвою env-змінної й ніколи не повертається браузеру.
 
 Контракт API:
 
-- `GET /api/health` повертає `{ chat, stream, image, vision, video, videoProvider, models }`
-- `POST /api/chat` приймає `{ messages, mode }` і повертає `{ text, model }`; `mode` — `fast` або `smart`
+- `GET /api/health` повертає `{ chat, stream, image, vision, video, videoProvider, models, usageProtection }`; `modelStatus` явно каже, що модель не перевірена, доки не виконано probe
+- `GET /api/models` повертає реєстр моделей без перевірки; `GET /api/models?probe=1` виконує реальний запит до provider `/models`
+- `GET /api/usage` повертає використання поточного анонімного клієнта, ліміти й час reset
+- `POST /api/chat` приймає `{ messages, mode, modelId }` і повертає `{ text, model, usage }`; `mode` — `fast` або `smart`
 - `POST /api/chat/stream` приймає `{ messages, mode }` і віддає SSE-події `{ text }`, потім `{ done, model, text }` або `{ error }`
 - `POST /api/code` приймає `{ messages, files }` і повертає `{ message, name, title, description, files: [{ name, content }] }`
 - `POST /api/agent` приймає `{ system, messages, role, json, temperature, max_tokens }` і повертає `{ text, model, role, usage }`; використовується Coding Agent і Agent, модель повертається та показується без вигаданих назв
@@ -103,6 +110,8 @@ Magic Hour потребує власний акаунт і кредити; GLASS
 ## Обмеження
 
 - Шаблонний рушій Coding не є нейромережею і підтримує обмежений набір типів проєктів.
+- Квоти зараз привʼязані до анонімного клієнта (хеш IP), а не до акаунта. На Render без persistent disk `usage.json` може очиститися після redeploy.
+- Web Search, Deep Research, серверний розбір документів, vector memory, Git workflow і container sandbox ще не реалізовані; деталі в [docs/AUDIT_3.0.md](docs/AUDIT_3.0.md).
 - Чати й проєкти зберігаються в localStorage; памʼять чатів — в IndexedDB на цьому пристрої. Вона не синхронізується між пристроями.
 - Пошук у памʼяті локальний і ключовий, без векторних embeddings. Він знаходить релевантні фрагменти за словами та свіжістю, а не «розуміє» весь сенс.
 - Вебзастосунок не може гарантовано виконувати AI-цикл після повного закриття браузера або зупинки PWA операційною системою. GLASSES зберігає перерваний запуск і відновлює його після відкриття (до двох спроб, протягом 6 годин), але не показує фальшиве завершення, поки процес справді не працював. Сповіщення працюють, лише якщо сторінка ще жива у фоні та користувач дозволив їх у браузері.

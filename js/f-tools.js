@@ -7,9 +7,20 @@ const CFG = window.GLASSES_CONFIG || {};
 
 /* ═══════════ Backend connection ═══════════ */
 const Backend = GL.Backend = {
-  url: '', caps: null, models: null, status: 'none',
-  load() { const s = Storage.get('backend', null); this.url = (s && s.url) || ''; },
+  url: '', caps: null, models: null, selectedModel: '', selectedCaps: [], status: 'none', catalog: null, usage: null,
+  load() {
+    const s = Storage.get('backend', null); this.url = (s && s.url) || '';
+    const m = Storage.get('backendModel', '');
+    if (m && typeof m === 'object') { this.selectedModel = String(m.id || ''); this.selectedCaps = Array.isArray(m.capabilities) ? m.capabilities.map(String) : []; }
+    else { this.selectedModel = String(m || ''); this.selectedCaps = this.selectedModel ? ['chat', 'stream', 'agent', 'code', 'vision'] : []; }
+  },
   save(url) { this.url = (url || '').trim().replace(/\/+$/, ''); Storage.set('backend', { url: this.url }); },
+  saveModel(id) {
+    this.selectedModel = String(id || '');
+    const row = id ? (this.catalog || []).find(m => m.id === id) : null;
+    this.selectedCaps = row ? (row.capabilities || []).map(String) : [];
+    Storage.set('backendModel', id ? { id: this.selectedModel, capabilities: this.selectedCaps } : '');
+  },
   ready(cap) { return !!(this.url && this.caps && this.caps[cap]); },
   async check(silent) {
     const base = this.url; this.caps = null; this.models = null;
@@ -32,7 +43,21 @@ const Backend = GL.Backend = {
     document.dispatchEvent(new CustomEvent('glasses:backend', { detail: { status: this.status, caps: this.caps || {} } }));
   }
 };
+function withModel(path, body) {
+  if (!Backend.selectedModel) return body;
+  const capability = /^\/api\/vision(\/|$)/.test(path) ? 'vision' : /^\/api\/code(\/|$)/.test(path) ? 'code' : /^\/api\/agent(\/|$)/.test(path) ? 'agent' : /^\/api\/chat(\/|$)/.test(path) ? 'chat' : '';
+  if (!capability || !Backend.selectedCaps.includes(capability)) return body;
+  return Object.assign({}, body, { model: Backend.selectedModel });
+}
+async function backendGet(path, signal) {
+  let r;
+  try { r = await fetch(Backend.url + path, { cache: 'no-store', signal }); }
+  catch (e) { throw Object.assign(e, { userMessage: 'Backend is unreachable. Check Settings → AI Backend.' }); }
+  if (!r.ok) { let m = 'Backend error (' + r.status + ')'; try { const j = await r.json(); if (j.error) m = j.error; } catch (e) {} throw Object.assign(new Error(m), { userMessage: m }); }
+  return r.json();
+}
 async function backendPost(path, body, signal) {
+  body = withModel(path, body);
   let r;
   try { r = await fetch(Backend.url + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify(body) }); }
   catch (e) { if (e && e.name === 'AbortError') throw e; throw Object.assign(e, { userMessage: 'Backend is unreachable. Check Settings → AI Backend.' }); }
@@ -40,6 +65,7 @@ async function backendPost(path, body, signal) {
   return r.json();
 }
 async function backendStream(path, body, onDelta, signal) {
+  body = withModel(path, body);
   let r;
   try { r = await fetch(Backend.url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, signal, body: JSON.stringify(body) }); }
   catch (e) { if (e && e.name === 'AbortError') throw e; throw Object.assign(e, { userMessage: 'Backend is unreachable. Check Settings → AI Backend.' }); }
@@ -379,6 +405,82 @@ async function installApp() {
   const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
   Modal.open({ title: 'Install GLASSES', body: h('div', {}, h('p', { text: ios ? 'In Safari tap Share, then “Add to Home Screen”.' : 'Open the browser menu and choose “Install app” (Chrome / Edge) or “Add to Home screen”. The install option appears when the site is opened over HTTPS.' }), h('p', { text: 'GLASSES works offline after the first visit.' })), actions: [{ label: 'Got it', kind: 'primary' }] });
 }
+function modelCenterSection() {
+  const list = h('div', { class: 'mc-list' }, h('p', { class: 'fine', text: 'Connect a backend to see its model registry.' }));
+  const usage = h('div', { class: 'mc-usage', text: '' });
+  const status = h('span', { class: 'row-desc', id: 'mcStatus', text: 'Not checked yet.' });
+  let busy = false;
+  const checkBtn = h('button', { class: 'btn ghost sm', type: 'button', text: 'Check providers', onclick: () => load(true) });
+  const usageBtn = h('button', { class: 'btn ghost sm', type: 'button', text: 'Refresh usage', onclick: () => load(false) });
+  function fmt(n) { return Number(n || 0).toLocaleString(); }
+  function statusLabel(m) {
+    if (!m.configured) return { text: 'Not configured', cls: 'off' };
+    if (m.status === 'verified') return { text: 'Verified', cls: 'ok' };
+    if (m.status === 'error') return { text: 'Check failed', cls: 'err' };
+    if (m.status === 'endpoint_ok' || m.status === 'unverified') return { text: 'Configured · not listed by provider', cls: 'warn' };
+    return { text: 'Configured · not verified', cls: 'warn' };
+  }
+  function renderModels(rows) {
+    list.replaceChildren();
+    if (!rows || !rows.length) { list.append(h('p', { class: 'fine', text: 'No models are configured on this backend.' })); return; }
+    const auto = h('button', { class: 'mc-row' + (!Backend.selectedModel ? ' selected' : ''), type: 'button', onclick: () => { Backend.saveModel(''); renderModels(rows); Toast.show('Automatic model routing selected'); } },
+      h('span', { class: 'mc-main' }, h('span', { class: 'mc-name', text: 'Auto routing' }), h('span', { class: 'mc-meta', text: 'Fast, Balanced or Deep chooses the first configured model for the task.' })),
+      h('span', { class: 'mc-state ' + (!Backend.selectedModel ? 'ok' : ''), text: !Backend.selectedModel ? 'Selected' : 'Use' }));
+    list.append(auto);
+    rows.forEach(m => {
+      const st = statusLabel(m), selected = Backend.selectedModel === m.id;
+      const state = h('span', { class: 'mc-state ' + st.cls, text: selected ? 'Selected' : st.text });
+      const btn = h('button', { class: 'mc-row' + (selected ? ' selected' : ''), type: 'button', disabled: !m.configured, onclick: () => {
+        Backend.saveModel(m.id); renderModels(rows); Toast.show('Model selected: ' + m.label);
+      } }, h('span', { class: 'mc-main' },
+        h('span', { class: 'mc-name', text: m.label }),
+        h('span', { class: 'mc-meta', text: [m.providerLabel, m.model, (m.capabilities || []).join(' · ')].filter(Boolean).join(' — ') }),
+        m.error ? h('span', { class: 'mc-error', text: m.error }) : null), state);
+      if (!m.configured) btn.disabled = true;
+      list.append(btn);
+    });
+  }
+  function renderUsage(u) {
+    if (!u || !u.usage) { usage.textContent = ''; return; }
+    const d = u.usage.daily || {}, m = u.usage.monthly || {};
+    usage.replaceChildren(
+      h('div', { class: 'mc-use-row' }, h('span', { text: 'Today' }), h('strong', { text: fmt(d.units) + ' / ' + fmt(d.limit) + ' units' })),
+      h('div', { class: 'mc-use-row' }, h('span', { text: 'This month' }), h('strong', { text: fmt(m.units) + ' / ' + fmt(m.limit) + ' units' })),
+      h('div', { class: 'mc-use-row' }, h('span', { text: 'Tokens today' }), h('strong', { text: fmt((d.tokensIn || 0) + (d.tokensOut || 0)) })),
+      h('div', { class: 'mc-use-row' }, h('span', { text: 'Estimated cost today' }), h('strong', { text: Number(d.costUsd) > 0 ? '$' + Number(d.costUsd).toFixed(4) : 'No pricing configured' })),
+      h('p', { class: 'fine', text: 'Quota identity: anonymous client. Per-account quotas require the account system, which is not enabled yet. Daily reset: ' + (u.usage.reset ? new Date(u.usage.reset).toLocaleString() : 'unknown') + '.' })
+    );
+  }
+  async function load(probe) {
+    if (busy) return;
+    if (!Backend.url) { status.textContent = 'Connect AI Backend first.'; return; }
+    busy = true; checkBtn.disabled = true; usageBtn.disabled = true;
+    status.textContent = probe ? 'Checking each provider for the selected model…' : 'Loading registry and usage…';
+    try {
+      const models = await backendGet('/api/models' + (probe ? '?probe=1' : ''));
+      Backend.catalog = models.models || [];
+      renderModels(Backend.catalog);
+      status.textContent = probe ? 'Provider check finished. Only verified models are marked available.' : 'Registry loaded. Run Check providers for a real availability check.';
+    } catch (e) { status.textContent = e.userMessage || e.message || 'Could not load models.'; }
+    try { const u = await backendGet('/api/usage'); Backend.usage = u; renderUsage(u); }
+    catch (e) { usage.replaceChildren(h('p', { class: 'fine', text: e.userMessage || 'Usage is unavailable.' })); }
+    busy = false; checkBtn.disabled = false; usageBtn.disabled = false;
+  }
+  function loadWhenReady() {
+    if (!Backend.url) return;
+    document.removeEventListener('glasses:backend', loadWhenReady);
+    load(false);
+  }
+  if (Backend.url) setTimeout(loadWhenReady, 0);
+  else document.addEventListener('glasses:backend', loadWhenReady);
+  return h('section', { id: 'sec-models' }, h('h3', { class: 'sec-title', text: 'Model Center' }),
+    h('div', { class: 'card mc-card' },
+      h('div', { class: 'row col' }, h('span', { class: 'row-text' }, h('span', { class: 'row-label', text: 'Models and availability' }), h('span', { class: 'row-desc', text: 'A model is available only when its provider answered and listed it for the configured key. Model names come from the server registry, never from the browser.' })), h('div', { class: 'be-actions' }, checkBtn, usageBtn), status),
+      list,
+      h('div', { class: 'mc-usage-head' }, h('span', { class: 'row-label', text: 'Usage' })),
+      usage));
+}
+
 SettingsUI.render = function () {
   origRender();
   const rootEl = $('#settingsRoot'), anchor = $('#sec-privacy');
@@ -394,11 +496,12 @@ SettingsUI.render = function () {
       h('div', { class: 'row' }, h('span', { class: 'row-text' }, h('span', { class: 'row-label', text: 'Install GLASSES' }), h('span', { class: 'row-desc', text: 'Add to your home screen or desktop. Works offline.' })), h('button', { class: 'btn ghost sm', id: 'installBtn', type: 'button', text: 'Install', onclick: installApp })),
       CFG.zipUrl ? h('div', { class: 'row' }, h('span', { class: 'row-text' }, h('span', { class: 'row-label', text: 'Download offline copy' }), h('span', { class: 'row-desc', text: 'A .zip you can open without internet (open index.html).' })), h('a', { class: 'btn ghost sm', href: CFG.zipUrl, target: '_blank', rel: 'noopener', text: 'Download' })) : null,
       CFG.repoUrl ? h('div', { class: 'row' }, h('span', { class: 'row-text' }, h('span', { class: 'row-label', text: 'Source code' }), h('span', { class: 'row-desc', text: 'Open-source project on GitHub.' })), h('a', { class: 'btn ghost sm', href: CFG.repoUrl, target: '_blank', rel: 'noopener', text: 'Open' })) : null));
-  rootEl.insertBefore(be, anchor); rootEl.insertBefore(app, anchor);
+  const models = modelCenterSection();
+  rootEl.insertBefore(be, anchor); rootEl.insertBefore(app, anchor); rootEl.insertBefore(models, anchor);
   Backend.sync();
 };
 // version text
-GL.SETTINGS_SCHEMA && GL.SETTINGS_SCHEMA.forEach(s => { if (s.id === 'about') s.rows.forEach(r => { if (r.label === 'GLASSES' && r.value) r.value = 'Version 2.0'; }); });
+GL.SETTINGS_SCHEMA && GL.SETTINGS_SCHEMA.forEach(s => { if (s.id === 'about') s.rows.forEach(r => { if (r.label === 'GLASSES' && r.value) r.value = 'Version 3.0'; }); });
 
 /* PWA service worker */
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });

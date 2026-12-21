@@ -1612,7 +1612,7 @@ const SETTINGS_SCHEMA = [
     { type: 'action', label: 'Clear Chat History', desc: 'Delete all chats and saved memory stored on this device.', button: 'Clear', action: 'clearChats' },
     { type: 'action', label: 'Clear Local Data', desc: 'Reset chats, memory, settings and profile.', button: 'Reset', action: 'clearData' } ] },
   { id: 'about', title: 'About', rows: [
-    { type: 'info', label: 'GLASSES', value: 'Version 2.0' },
+    { type: 'info', label: 'GLASSES', value: 'Version 3.0' },
     { type: 'action', label: 'About the Project', button: 'Open', action: 'about' } ] }
 ];
 
@@ -1656,7 +1656,7 @@ const SettingsUI = {
       const card = h('div', { class: 'card' }, sec.rows.map(r => this.row(r)));
       rootEl.append(h('section', { id: 'sec-' + sec.id }, h('h3', { class: 'sec-title', text: sec.title }), card));
     });
-    rootEl.append(h('p', { class: 'fine', text: 'GLASSES 2.0 · Frontend app + optional backend · Everything is stored locally in your browser.' }));
+    rootEl.append(h('p', { class: 'fine', text: 'GLASSES 3.0 · Frontend app + optional backend · Everything is stored locally in your browser.' }));
     Settings.syncUI();
   },
   text(r) { return h('span', { class: 'row-text' }, h('span', { class: 'row-label', text: r.label }), r.desc ? h('span', { class: 'row-desc', text: r.desc }) : null); },

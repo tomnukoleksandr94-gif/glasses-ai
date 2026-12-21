@@ -238,3 +238,26 @@ a.btn{text-decoration:none}
 
 @media (prefers-reduced-motion:reduce){.ig-aurora,.step.active .step-dot,.step.active .step-l::after{animation:none}}
 .row.col .row-text{flex:none}
+
+/* ─── Settings · Model Center ─── */
+.mc-card{gap:14px}
+.mc-list{display:flex;flex-direction:column;gap:6px;margin-top:12px}
+.mc-row{width:100%;display:flex;align-items:center;gap:12px;text-align:left;padding:11px 12px;border:1px solid var(--border);border-radius:14px;background:var(--surface-2);color:var(--text);transition:border-color var(--t-fast) var(--ease),background-color var(--t-fast) var(--ease),transform var(--t-fast) var(--ease)}
+.mc-row:active{transform:scale(.99)}
+.mc-row.selected{border-color:var(--border-strong);background:var(--surface)}
+.mc-row:disabled{opacity:1;cursor:not-allowed;background:var(--surface-2)}
+.mc-row:disabled .mc-name{color:var(--text-2)}
+.mc-row:disabled .mc-state{color:var(--text-2)}
+@media (hover:hover){.mc-row:not(:disabled):hover{border-color:var(--border-strong)}}
+.mc-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.mc-name{font-size:14px;font-weight:600;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mc-meta,.mc-error{font-size:12.2px;color:var(--text-3);line-height:1.35;overflow-wrap:anywhere}
+.mc-error{color:var(--text-2)}
+.mc-state{flex:none;max-width:46%;text-align:right;font:500 11px/1.25 var(--mono);padding:5px 7px;border-radius:7px;background:var(--surface-3);color:var(--text-2)}
+.mc-state.ok{background:var(--text);color:var(--bg)}
+.mc-state.err{background:var(--surface-3);color:var(--text)}
+.mc-usage{display:flex;flex-direction:column;gap:5px;margin-top:8px}
+.mc-usage-head{margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
+.mc-use-row{display:flex;align-items:center;justify-content:space-between;gap:16px;font-size:13px;color:var(--text-2);min-height:26px}
+.mc-use-row strong{font-weight:580;color:var(--text);font-variant-numeric:tabular-nums;text-align:right;min-width:0;overflow-wrap:anywhere}
+@media (max-width:480px){.mc-row{align-items:flex-start}.mc-state{max-width:38%;font-size:10px}.mc-use-row{font-size:12.5px}.mc-use-row strong{max-width:64%}}

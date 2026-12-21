@@ -9,7 +9,7 @@ const MagicHour = require('./providers/magichour');
 const PROVIDERS = [MagicHour];
 
 /* Verified against Magic Hour's current model reference on 2026-12-19.
-   These are the models documented as available on the free plan at 480p. */
+   These are the models documented by the provider for the 480p configuration enabled here. */
 const MODELS = [
   {
     id: 'ltx-2.5',
@@ -86,7 +86,7 @@ function capabilities() {
     models: MODELS.filter(m => m.provider === provider.id),
     freeTierOnly: true,
     notes: [
-      'Only free-plan models at 480p are enabled. Higher resolutions and paid models are intentionally not exposed.',
+      'Only the 480p models explicitly enabled by this server are available. Higher resolutions and other models are intentionally not exposed.',
       'A generation consumes Magic Hour credits from the account connected to the server. GLASSES never purchases credits or changes provider billing settings.',
       'If Auto Reload is enabled in the Magic Hour account, Magic Hour may refill credits according to that account setting.'
     ]

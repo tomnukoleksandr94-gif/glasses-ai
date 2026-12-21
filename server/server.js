@@ -24,7 +24,7 @@ const CODE_MODEL = process.env.CODE_MODEL || CHAT_MODEL;
 const VISION_MODEL = process.env.VISION_MODEL || CHAT_MODEL;
 const IMAGE_MODEL = process.env.IMAGE_MODEL || 'gpt-image-1';
 const ENABLE_IMAGE = process.env.ENABLE_IMAGE !== '0';
-// Free keyless image generation (Pollinations) is the default; set IMAGE_PROVIDER=openai to use the paid /images/generations endpoint.
+// Keyless Pollinations image generation is the default; set IMAGE_PROVIDER=openai to use the paid /images/generations endpoint.
 const IMAGE_PROVIDER = (process.env.IMAGE_PROVIDER || 'pollinations').toLowerCase();
 const DEFAULT_ORIGIN = 'https://tomnukoleksandr94-gif.github.io';
 const ORIGINS = (process.env.ALLOWED_ORIGINS == null ? DEFAULT_ORIGIN : process.env.ALLOWED_ORIGINS).split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean);
@@ -431,9 +431,9 @@ const routes = {
       let r;
       try {
         r = await fetch('https://image.pollinations.ai/prompt/' + encodeURIComponent((style ? style + ' style. ' : '') + prompt) + '?' + q, { signal: AbortSignal.timeout(90000) });
-      } catch (e) { throw Object.assign(new Error('The free image service did not answer in time. Try again shortly.'), { code: 504 }); }
+      } catch (e) { throw Object.assign(new Error('The public image service did not answer in time. Try again shortly.'), { code: 504 }); }
       if (!r.ok || !(r.headers.get('content-type') || '').startsWith('image/')) {
-        let m = 'Free image service is busy. Try again shortly.'; try { const j = await r.json(); if (j.error && j.error.message) m = j.error.message.replace(/, or get unlimited.*$/, '') + ' (free tier: 1 image per 45 seconds)'; } catch (e) {}
+        let m = 'The public image service is busy. Try again shortly.'; try { const j = await r.json(); if (j.error && j.error.message) m = j.error.message.replace(/, or get unlimited.*$/, ''); } catch (e) {}
         throw Object.assign(new Error(m), { code: 429 });
       }
       return { image: 'data:' + r.headers.get('content-type') + ';base64,' + Buffer.from(await r.arrayBuffer()).toString('base64'), provider: 'pollinations' };

@@ -32,6 +32,8 @@
 - Вибір моделі з Settings → Model Center; Auto routing зберігається локально.
 - Usage dashboard у Model Center: день, місяць, units, tokens, optional cost, reset.
 - Жодної вигаданої назви моделі або безкоштовності: показується те, що повернув серверний реєстр.
+- До реальної перевірки модель підписана `Configured · not checked`, а не `not listed by provider`.
+- Прибрано неперевірені твердження про free-plan у Video Studio, README та env-прикладі; актуальні умови слід перевіряти у провайдера.
 
 ### Сумісність
 

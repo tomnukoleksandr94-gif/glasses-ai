@@ -417,6 +417,7 @@ function modelCenterSection() {
     if (!m.configured) return { text: 'Not configured', cls: 'off' };
     if (m.status === 'verified') return { text: 'Verified', cls: 'ok' };
     if (m.status === 'error') return { text: 'Check failed', cls: 'err' };
+    if (m.status === 'unverified' && !m.checkedAt) return { text: 'Configured · not checked', cls: 'warn' };
     if (m.status === 'endpoint_ok' || m.status === 'unverified') return { text: 'Configured · not listed by provider', cls: 'warn' };
     return { text: 'Configured · not verified', cls: 'warn' };
   }

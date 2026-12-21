@@ -128,7 +128,7 @@ const VideoStudio = {
       }
       this.renderModes(); this.renderModels(); this.renderParams(); this.renderOut(); this.sync();
       if (j.configured) {
-        this.modeTag.textContent = j.provider && j.provider.name ? j.provider.name + ' · free plan' : 'Provider connected';
+        this.modeTag.textContent = j.provider && j.provider.name ? j.provider.name + ' · 480p' : 'Provider connected';
         this.modeTag.classList.add('real');
         this.loadAccount();
       } else {
@@ -244,7 +244,7 @@ const VideoStudio = {
       const reason = this.caps && this.caps.reason ? this.caps.reason : 'Connect a video provider on the backend.';
       this.note.append(h('p', { class: 'ig-note' }, icon('info', 'sm'), h('span', { text: reason })));
     } else if (!this.model) {
-      this.note.append(h('p', { class: 'ig-note' }, icon('info', 'sm'), h('span', { text: 'No free-plan video model is available for this provider.' })));
+      this.note.append(h('p', { class: 'ig-note' }, icon('info', 'sm'), h('span', { text: 'No enabled 480p video model is available for this provider.' })));
     } else if (this.params.mode === 'image' && !this.params.image) {
       this.note.append(h('p', { class: 'ig-note' }, icon('image', 'sm'), h('span', { text: 'Choose a source image for image-to-video.' })));
     }
@@ -285,7 +285,7 @@ const VideoStudio = {
     Modal.open({
       title: 'Confirm real video generation',
       body: h('div', { class: 'vid-confirm' },
-        h('p', { text: 'This sends a real request to Magic Hour. Only free-plan 480p settings are enabled in this studio.' }),
+        h('p', { text: 'This sends a real request to Magic Hour. Only the 480p settings explicitly enabled by the server are available in this studio.' }),
         h('p', { class: 'ig-note' }, icon('alert', 'sm'), h('span', { text: 'Estimated cost: ' + fmtCredits(credits) + ' credits from the provider account connected to the server. GLASSES does not buy credits or change provider billing settings.' })),
         h('p', { text: 'If Auto Reload is enabled in the Magic Hour account, the provider may refill credits according to that account setting. The estimate does not check the plan balance and does not spend credits.' })),
       actions: [

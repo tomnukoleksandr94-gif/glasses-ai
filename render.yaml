@@ -9,3 +9,7 @@ services:
         sync: false
       - key: ALLOWED_ORIGINS
         value: "https://tomnukoleksandr94-gif.github.io"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: QUOTA_SALT
+        generateValue: true
